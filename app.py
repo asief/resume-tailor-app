@@ -6,16 +6,17 @@ from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.staticfiles import StaticFiles
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import StrOutputParser
 
 app = FastAPI(title="Resume Tailor")
 
-llm = ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", temperature=0.2)
+llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0.2)
 
 writer_prompt = ChatPromptTemplate.from_messages([
     ("system", "You are an expert resume writer. Tailor the Master Profile to the Job Description. Never invent experience. Output clean Markdown."),
     ("human", "MASTER PROFILE:\n{master_profile}\n\nJOB DESCRIPTION:\n{job_description}")
 ])
-writer_chain = writer_prompt | llm
+writer_chain = writer_prompt | llm | StrOutputParser()
 
 @app.get("/health")
 async def health():
@@ -34,10 +35,10 @@ async def tailor_resume(
     if not profile.strip() or not jd.strip():
         raise HTTPException(status_code=400, detail="Both Master Profile and Job Description are required.")
 
-    result = await writer_chain.ainvoke({
+    tailored_text = await writer_chain.ainvoke({
         "master_profile": profile,
         "job_description": jd,
     })
-    return {"tailored_resume": result.content}
+    return {"tailored_resume": tailored_text}
 
 app.mount("/", StaticFiles(directory="static", html=True), name="static")
