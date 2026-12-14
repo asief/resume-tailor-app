@@ -1,77 +1,54 @@
-from dotenv import load_dotenv
-load_dotenv()
+from typing import TypedDict
+from langgraph.graph import StateGraph, END
 
-import os
-from typing import Optional
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from fastapi.staticfiles import StaticFiles
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.prompts import ChatPromptTemplate
+# 1. Shared Memory (State) passed between every agent
+class ResumeState(TypedDict):
+    master_profile: str
+    job_description: str
+    draft_resume: str
+    critique: str
+    score: int
+    revisions: int
 
-app = FastAPI(title="Resume Tailor")
+# 2. Node 1: The Writer Agent
+async def writer_node(state: ResumeState) -> dict:
+    is_revision = bool(state.get("draft_resume"))
+    result = await writer_chain.ainvoke({
+        "master_profile": state["master_profile"],
+        "job_description": state["job_description"],
+        "draft_resume": state.get("draft_resume", "None (first draft)"),
+        "critique": state.get("critique", "None (first draft)"),
+    })
+    return {
+        "draft_resume": extract_text(result.content),
+        "revisions": state.get("revisions", 0) + (1 if is_revision else 0),
+    }
 
-# Reads GEMINI_MODEL from Render env vars if set, otherwise defaults to gemini-2.5-flash
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0.2)
+# 3. Node 2: The Reviewer Agent
+async def reviewer_node(state: ResumeState) -> dict:
+    feedback: ReviewFeedback = await reviewer_chain.ainvoke({
+        "master_profile": state["master_profile"],
+        "job_description": state["job_description"],
+        "draft_resume": state["draft_resume"],
+    })
+    return {
+        "score": feedback.score,
+        "critique": feedback.critique,
+    }
 
-writer_prompt = ChatPromptTemplate.from_messages([
-    ("system", "You are an expert resume writer. Tailor the Master Profile to the Job Description. Never invent experience. Output clean Markdown."),
-    ("human", "MASTER PROFILE:\n{master_profile}\n\nJOB DESCRIPTION:\n{job_description}")
-])
-writer_chain = writer_prompt | llm
+# 4. Conditional Router (The Decision Gate)
+def should_continue(state: ResumeState) -> str:
+    if state.get("score", 0) >= 8 or state.get("revisions", 0) >= 2:
+        return END
+    return "writer"
 
+# 5. Wiring the Graph
+workflow = StateGraph(ResumeState)
+workflow.add_node("writer", writer_node)
+workflow.add_node("reviewer", reviewer_node)
 
-def extract_text(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and "text" in item:
-                parts.append(item["text"])
-        return "\n".join(parts)
-    return str(content)
+workflow.set_entry_point("writer")
+workflow.add_edge("writer", "reviewer")
+workflow.add_conditional_edges("reviewer", should_continue, {"writer": "writer", END: END})
 
-
-@app.get("/health")
-async def health():
-    return {"status": "ok", "model": MODEL_NAME}
-
-
-@app.post("/tailor-resume")
-async def tailor_resume(
-    master_profile_file: Optional[UploadFile] = File(None),
-    master_profile_text: Optional[str] = Form(None),
-    job_description_file: Optional[UploadFile] = File(None),
-    job_description_text: Optional[str] = Form(None),
-):
-    try:
-        profile = (
-            (await master_profile_file.read()).decode("utf-8", errors="replace")
-            if master_profile_file and master_profile_file.filename
-            else (master_profile_text or "")
-        )
-        jd = (
-            (await job_description_file.read()).decode("utf-8", errors="replace")
-            if job_description_file and job_description_file.filename
-            else (job_description_text or "")
-        )
-
-        if not profile.strip() or not jd.strip():
-            raise HTTPException(status_code=400, detail="Both Master Profile and Job Description are required.")
-
-        result = await writer_chain.ainvoke({
-            "master_profile": profile,
-            "job_description": jd,
-        })
-        return {"tailored_resume": extract_text(result.content)}
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {str(e)}")
-
-
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+resume_graph = workflow.compile()
