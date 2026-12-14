@@ -12,9 +12,11 @@ from langgraph.graph import StateGraph, END
 
 app = FastAPI(title="Resume Tailor - Phase 2 Multi-Agent")
 
+GATEKEEPER_MODEL = os.getenv("GATEKEEPER_MODEL", "claude-haiku-5-5")
 WRITER_MODEL = os.getenv("WRITER_MODEL", "claude-sonnet-5-5")
 REVIEWER_MODEL = os.getenv("REVIEWER_MODEL", "claude-opus-5-5")
 
+gatekeeper_llm = ChatAnthropic(model=GATEKEEPER_MODEL)
 writer_llm = ChatAnthropic(model=WRITER_MODEL)
 reviewer_llm = ChatAnthropic(model=REVIEWER_MODEL)
 
@@ -33,14 +35,34 @@ def extract_text(content) -> str:
     return str(content)
 
 
-# --- 1. Graph State & Reviewer Schema ---
+# --- 1. Graph State & Pydantic Schemas ---
 class ResumeState(TypedDict):
     master_profile: str
     job_description: str
+    is_fit: bool
+    fit_score: int
+    fit_reason: str
     draft_resume: str
     critique: str
     score: int
     revisions: int
+
+
+class FitAssessment(BaseModel):
+    fit_score: int = Field(
+        ...,
+        ge=1,
+        le=100,
+        description="Baseline role compatibility score from 1 to 100 before tailoring.",
+    )
+    is_fit: bool = Field(
+        ...,
+        description="True if the candidate has realistic core domain, functional, or technical overlap; False if fundamentally mismatched.",
+    )
+    reason: str = Field(
+        ...,
+        description="Clear 2-3 sentence explanation to the candidate explaining the alignment or why this role is not a realistic fit.",
+    )
 
 
 class ReviewFeedback(BaseModel):
@@ -56,7 +78,24 @@ class ReviewFeedback(BaseModel):
     )
 
 
-# --- 2. Writer & Reviewer Chains ---
+# --- 2. Gatekeeper, Writer & Reviewer Chains ---
+gatekeeper_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "You are a candid executive career advisor. Evaluate whether the candidate's Master Profile has realistic, "
+        "transferable alignment with the Job Description BEFORE any resume rewriting happens.\n"
+        "- Score 1-49 (is_fit=False): Completely different profession, missing mandatory domain/technical background, or huge seniority gap that honest tailoring cannot bridge.\n"
+        "- Score 50-100 (is_fit=True): Solid core overlap or realistic adjacent pivot where tailoring will make a strong application.\n"
+        "Be direct, constructive, and specific about missing core qualifications.",
+    ),
+    (
+        "human",
+        "MASTER PROFILE:\n{master_profile}\n\n"
+        "JOB DESCRIPTION:\n{job_description}",
+    ),
+])
+gatekeeper_chain = gatekeeper_prompt | gatekeeper_llm.with_structured_output(FitAssessment)
+
 writer_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
@@ -96,6 +135,19 @@ reviewer_chain = reviewer_prompt | reviewer_llm.with_structured_output(ReviewFee
 
 
 # --- 3. LangGraph Nodes & Routing ---
+async def gatekeeper_node(state: ResumeState) -> dict:
+    assessment: FitAssessment = await gatekeeper_chain.ainvoke({
+        "master_profile": state["master_profile"],
+        "job_description": state["job_description"],
+    })
+    is_fit = assessment.is_fit and assessment.fit_score >= 50
+    return {
+        "is_fit": is_fit,
+        "fit_score": assessment.fit_score,
+        "fit_reason": assessment.reason,
+    }
+
+
 async def writer_node(state: ResumeState) -> dict:
     is_revision = bool(state.get("draft_resume"))
     result = await writer_chain.ainvoke({
@@ -122,6 +174,10 @@ async def reviewer_node(state: ResumeState) -> dict:
     }
 
 
+def route_after_gatekeeper(state: ResumeState) -> str:
+    return "writer" if state.get("is_fit", False) else END
+
+
 def should_continue(state: ResumeState) -> str:
     if state.get("score", 0) >= 85 or state.get("revisions", 0) >= 2:
         return END
@@ -129,9 +185,12 @@ def should_continue(state: ResumeState) -> str:
 
 
 workflow = StateGraph(ResumeState)
+workflow.add_node("gatekeeper", gatekeeper_node)
 workflow.add_node("writer", writer_node)
 workflow.add_node("reviewer", reviewer_node)
-workflow.set_entry_point("writer")
+
+workflow.set_entry_point("gatekeeper")
+workflow.add_conditional_edges("gatekeeper", route_after_gatekeeper, {"writer": "writer", END: END})
 workflow.add_edge("writer", "reviewer")
 workflow.add_conditional_edges("reviewer", should_continue, {"writer": "writer", END: END})
 
@@ -144,6 +203,7 @@ async def health():
     return {
         "status": "ok",
         "phase": 2,
+        "gatekeeper_model": GATEKEEPER_MODEL,
         "writer_model": WRITER_MODEL,
         "reviewer_model": REVIEWER_MODEL,
     }
@@ -174,6 +234,9 @@ async def tailor_resume(
         final_state = await resume_graph.ainvoke({
             "master_profile": profile,
             "job_description": jd,
+            "is_fit": False,
+            "fit_score": 0,
+            "fit_reason": "",
             "draft_resume": "",
             "critique": "",
             "score": 0,
@@ -181,6 +244,9 @@ async def tailor_resume(
         })
 
         return {
+            "is_fit": final_state["is_fit"],
+            "fit_score": final_state["fit_score"],
+            "fit_reason": final_state["fit_reason"],
             "tailored_resume": final_state["draft_resume"],
             "score": final_state["score"],
             "revisions": final_state["revisions"],
