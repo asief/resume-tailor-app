@@ -6,14 +6,17 @@ from typing import Optional, TypedDict
 from pydantic import BaseModel, Field
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.staticfiles import StaticFiles
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_anthropic import ChatAnthropic
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import StateGraph, END
 
 app = FastAPI(title="Resume Tailor - Phase 2 Multi-Agent")
 
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0.2)
+WRITER_MODEL = os.getenv("WRITER_MODEL", "claude-sonnet-5-5")
+REVIEWER_MODEL = os.getenv("REVIEWER_MODEL", "claude-opus-5-5")
+
+writer_llm = ChatAnthropic(model=WRITER_MODEL)
+reviewer_llm = ChatAnthropic(model=REVIEWER_MODEL)
 
 
 def extract_text(content) -> str:
@@ -62,7 +65,7 @@ writer_prompt = ChatPromptTemplate.from_messages([
         "REVIEWER CRITIQUE (if any):\n{critique}"
     ),
 ])
-writer_chain = writer_prompt | llm
+writer_chain = writer_prompt | writer_llm
 
 reviewer_prompt = ChatPromptTemplate.from_messages([
     (
@@ -81,7 +84,7 @@ reviewer_prompt = ChatPromptTemplate.from_messages([
         "TAILORED RESUME DRAFT:\n{draft_resume}"
     ),
 ])
-reviewer_chain = reviewer_prompt | llm.with_structured_output(ReviewFeedback)
+reviewer_chain = reviewer_prompt | reviewer_llm.with_structured_output(ReviewFeedback)
 
 
 # --- 3. LangGraph Nodes & Routing ---
@@ -130,7 +133,12 @@ resume_graph = workflow.compile()
 # --- 4. FastAPI Endpoints ---
 @app.get("/health")
 async def health():
-    return {"status": "ok", "phase": 2, "model": MODEL_NAME}
+    return {
+        "status": "ok",
+        "phase": 2,
+        "writer_model": WRITER_MODEL,
+        "reviewer_model": REVIEWER_MODEL,
+    }
 
 
 @app.post("/tailor-resume")
