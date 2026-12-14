@@ -44,8 +44,16 @@ class ResumeState(TypedDict):
 
 
 class ReviewFeedback(BaseModel):
-    score: int = Field(..., ge=1, le=10, description="Quality and JD alignment score from 1 to 10.")
-    critique: str = Field(..., description="Specific, actionable feedback to improve keyword fit, impact, or strict factual grounding.")
+    score: int = Field(
+        ...,
+        ge=1,
+        le=100,
+        description="Exact quality and JD alignment score from 1 to 100.",
+    )
+    critique: str = Field(
+        ...,
+        description="Specific, actionable feedback to improve keyword fit, impact, or strict factual grounding.",
+    )
 
 
 # --- 2. Writer & Reviewer Chains ---
@@ -55,14 +63,14 @@ writer_prompt = ChatPromptTemplate.from_messages([
         "You are an expert executive resume writer. Tailor the Master Profile to the Job Description. "
         "CRITICAL RULE: Never invent companies, titles, dates, metrics, tools, or certifications that do not exist in the Master Profile. "
         "If Reviewer Critique is provided, address every point while keeping all facts strictly grounded in the Master Profile. "
-        "Output clean, ATS-friendly Markdown only."
+        "Output clean, ATS-friendly Markdown only.",
     ),
     (
         "human",
         "MASTER PROFILE:\n{master_profile}\n\n"
         "JOB DESCRIPTION:\n{job_description}\n\n"
         "PREVIOUS DRAFT (if any):\n{draft_resume}\n\n"
-        "REVIEWER CRITIQUE (if any):\n{critique}"
+        "REVIEWER CRITIQUE (if any):\n{critique}",
     ),
 ])
 writer_chain = writer_prompt | writer_llm
@@ -71,17 +79,17 @@ reviewer_prompt = ChatPromptTemplate.from_messages([
     (
         "system",
         "You are a strict hiring manager and ATS auditor. Compare the Tailored Resume against both the Master Profile and Job Description.\n"
-        "Score from 1 to 10 based on:\n"
+        "Score from 1 to 100 (as an exact integer, e.g., 82 or 91) based on:\n"
         "1. Factual Grounding (deduct heavily if any skill, role, metric, or certification was fabricated beyond the Master Profile).\n"
         "2. JD Keyword & Qualification Alignment (how well key requirements and domain terms are surfaced).\n"
         "3. Executive Clarity & Impact (strong action verbs, clean Markdown structure).\n"
-        "Provide concise, concrete critique for improving the next revision."
+        "Provide concise, concrete critique for improving the next revision.",
     ),
     (
         "human",
         "MASTER PROFILE:\n{master_profile}\n\n"
         "JOB DESCRIPTION:\n{job_description}\n\n"
-        "TAILORED RESUME DRAFT:\n{draft_resume}"
+        "TAILORED RESUME DRAFT:\n{draft_resume}",
     ),
 ])
 reviewer_chain = reviewer_prompt | reviewer_llm.with_structured_output(ReviewFeedback)
@@ -115,7 +123,7 @@ async def reviewer_node(state: ResumeState) -> dict:
 
 
 def should_continue(state: ResumeState) -> str:
-    if state.get("score", 0) >= 8 or state.get("revisions", 0) >= 2:
+    if state.get("score", 0) >= 85 or state.get("revisions", 0) >= 2:
         return END
     return "writer"
 
