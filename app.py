@@ -1,24 +1,59 @@
 from dotenv import load_dotenv
 load_dotenv()
 
+import hashlib
 import os
+import time
+from collections import OrderedDict
 from typing import Optional, TypedDict
-from pydantic import BaseModel, Field
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 from langchain_anthropic import ChatAnthropic
 from langchain_core.prompts import ChatPromptTemplate
-from langgraph.graph import StateGraph, END
+from langgraph.graph import END, StateGraph
+from pydantic import BaseModel, Field
 
 app = FastAPI(title="Resume Tailor - Phase 2 Multi-Agent")
 
+# --- Model & Routing Configuration ---
 GATEKEEPER_MODEL = os.getenv("GATEKEEPER_MODEL", "claude-haiku-5-5")
 WRITER_MODEL = os.getenv("WRITER_MODEL", "claude-sonnet-5-5")
 REVIEWER_MODEL = os.getenv("REVIEWER_MODEL", "claude-opus-5-5")
+MAX_REVISIONS = int(os.getenv("MAX_REVISIONS", "4"))
 
 gatekeeper_llm = ChatAnthropic(model=GATEKEEPER_MODEL)
 writer_llm = ChatAnthropic(model=WRITER_MODEL)
 reviewer_llm = ChatAnthropic(model=REVIEWER_MODEL)
+
+# --- In-Memory SHA-256 Cache (RAM) ---
+CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "86400"))  # 24 hours
+CACHE_MAX_ITEMS = int(os.getenv("CACHE_MAX_ITEMS", "200"))
+RESPONSE_CACHE: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+
+
+def make_cache_key(profile: str, jd: str) -> str:
+    normalized = f"{GATEKEEPER_MODEL}|{WRITER_MODEL}|{REVIEWER_MODEL}|{profile.strip()}||{jd.strip()}"
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def get_cached_result(key: str) -> Optional[dict]:
+    entry = RESPONSE_CACHE.get(key)
+    if not entry:
+        return None
+    created_at, payload = entry
+    if time.time() - created_at > CACHE_TTL_SECONDS:
+        RESPONSE_CACHE.pop(key, None)
+        return None
+    RESPONSE_CACHE.move_to_end(key)
+    return payload
+
+
+def set_cached_result(key: str, payload: dict) -> None:
+    RESPONSE_CACHE[key] = (time.time(), payload)
+    RESPONSE_CACHE.move_to_end(key)
+    while len(RESPONSE_CACHE) > CACHE_MAX_ITEMS:
+        RESPONSE_CACHE.popitem(last=False)
 
 
 def extract_text(content) -> str:
@@ -44,8 +79,10 @@ class ResumeState(TypedDict):
     fit_reason: str
     draft_resume: str
     critique: str
-    score: int
+    score: Optional[int]
     revisions: int
+    best_resume: str
+    best_score: int
 
 
 class FitAssessment(BaseModel):
@@ -168,9 +205,19 @@ async def reviewer_node(state: ResumeState) -> dict:
         "job_description": state["job_description"],
         "draft_resume": state["draft_resume"],
     })
+    prev_best = state.get("best_score", 0)
+    if feedback.score >= prev_best:
+        best_score = feedback.score
+        best_resume = state["draft_resume"]
+    else:
+        best_score = prev_best
+        best_resume = state.get("best_resume", state["draft_resume"])
+
     return {
         "score": feedback.score,
         "critique": feedback.critique,
+        "best_score": best_score,
+        "best_resume": best_resume,
     }
 
 
@@ -179,7 +226,7 @@ def route_after_gatekeeper(state: ResumeState) -> str:
 
 
 def should_continue(state: ResumeState) -> str:
-    if state.get("score", 0) >= 85 or state.get("revisions", 0) >= 2:
+    if (state.get("score") or 0) >= 90 or state.get("revisions", 0) >= MAX_REVISIONS:
         return END
     return "writer"
 
@@ -206,6 +253,9 @@ async def health():
         "gatekeeper_model": GATEKEEPER_MODEL,
         "writer_model": WRITER_MODEL,
         "reviewer_model": REVIEWER_MODEL,
+        "target_score": 90,
+        "max_revisions": MAX_REVISIONS,
+        "cache_entries": len(RESPONSE_CACHE),
     }
 
 
@@ -231,6 +281,11 @@ async def tailor_resume(
         if not profile.strip() or not jd.strip():
             raise HTTPException(status_code=400, detail="Both Master Profile and Job Description are required.")
 
+        cache_key = make_cache_key(profile, jd)
+        cached = get_cached_result(cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
+
         final_state = await resume_graph.ainvoke({
             "master_profile": profile,
             "job_description": jd,
@@ -239,19 +294,24 @@ async def tailor_resume(
             "fit_reason": "",
             "draft_resume": "",
             "critique": "",
-            "score": 0,
+            "score": None,
             "revisions": 0,
+            "best_resume": "",
+            "best_score": 0,
         })
 
-        return {
+        result_payload = {
             "is_fit": final_state["is_fit"],
             "fit_score": final_state["fit_score"],
             "fit_reason": final_state["fit_reason"],
-            "tailored_resume": final_state["draft_resume"],
-            "score": final_state["score"],
+            "tailored_resume": final_state["best_resume"] or final_state["draft_resume"],
+            "score": final_state["best_score"] or final_state["score"],
             "revisions": final_state["revisions"],
             "critique": final_state["critique"],
         }
+        set_cached_result(cache_key, result_payload)
+
+        return {**result_payload, "cached": False}
 
     except HTTPException:
         raise
