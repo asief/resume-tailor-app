@@ -5,3 +5,5 @@ python-multipart
 langchain-google-genai
 langchain-core
 pydantic
+langgraph
+
