@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Resume Tailor — Test Bench</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 920px; margin: 1.5rem auto; padding: 0 1rem; color: #1f2937; background: #f3f4f6; }
+    h2 { margin-bottom: 0.25rem; }
+    .sub { color: #6b7280; margin-top: 0; margin-bottom: 1.25rem; font-size: 0.95rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+    .card { border: 1px solid #d1d5db; border-radius: 10px; padding: 1rem; background: #ffffff; }
+    label { display: block; font-weight: 600; margin-bottom: 0.5rem; }
+    input[type="file"] { width: 100%; margin-bottom: 0.6rem; font-size: 0.9rem; }
+    textarea { width: 100%; height: 140px; padding: 0.6rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: inherit; font-size: 0.9rem; resize: vertical; }
+    .actions { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
+    button { flex: 1; background: #2563eb; color: white; border: none; padding: 0.85rem; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer; }
+    button:disabled { background: #93c5fd; cursor: not-allowed; }
+    button.secondary { flex: 0 0 auto; background: #374151; padding: 0.85rem 1.25rem; }
+    #meta { margin-bottom: 0.75rem; font-weight: 600; color: #059669; }
+    pre { white-space: pre-wrap; word-wrap: break-word; background: #111827; color: #f3f4f6; padding: 1.15rem; border-radius: 10px; line-height: 1.55; font-size: 0.92rem; min-height: 160px; }
+  </style>
+</head>
+<body>
+  <h2>Resume Tailor — Agent Test Bench</h2>
+  <p class="sub">Upload .txt/.md files or paste multi-page text directly below.</p>
+
+  <div class="grid">
+    <div class="card">
+      <label>1. Master Profile</label>
+      <input type="file" id="profileFile" accept=".txt,.md" />
+      <textarea id="profileText" placeholder="Or paste your 10-page master profile here..."></textarea>
+    </div>
+    <div class="card">
+      <label>2. Job Description</label>
+      <input type="file" id="jdFile" accept=".txt,.md" />
+      <textarea id="jdText" placeholder="Or paste the target job description here..."></textarea>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button id="runBtn" onclick="runTailor()">Tailor Resume</button>
+    <button class="secondary" onclick="copyOutput()">Copy Output</button>
+  </div>
+
+  <div id="meta"></div>
+  <pre id="output">Ready. Add your profile and job description, then click "Tailor Resume"...</pre>
+
+  <script>
+    async function runTailor() {
+      const profileFile = document.getElementById("profileFile").files[0];
+      const jdFile = document.getElementById("jdFile").files[0];
+      const profileText = document.getElementById("profileText").value.trim();
+      const jdText = document.getElementById("jdText").value.trim();
+
+      if ((!profileFile && !profileText) || (!jdFile && !jdText)) {
+        alert("Please upload a file OR paste text for both Master Profile and Job Description.");
+        return;
+      }
+
+      const btn = document.getElementById("runBtn");
+      const out = document.getElementById("output");
+      const meta = document.getElementById("meta");
+      btn.disabled = true;
+      out.textContent = "Running agents... please wait.";
+      meta.textContent = "";
+
+      const formData = new FormData();
+      if (profileFile) formData.append("master_profile_file", profileFile);
+      if (profileText) formData.append("master_profile_text", profileText);
+      if (jdFile) formData.append("job_description_file", jdFile);
+      if (jdText) formData.append("job_description_text", jdText);
+
+      try {
+        const res = await fetch("/tailor-resume", { method: "POST", body: formData });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
+        if (data.score !== undefined) {
+          meta.textContent = `Reviewer Score: ${data.score}/10 | Revisions: ${data.revisions ?? 0}`;
+        }
+        out.textContent = data.tailored_resume;
+      } catch (err) {
+        out.textContent = "Error: " + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function copyOutput() {
+      const text = document.getElementById("output").textContent;
+      navigator.clipboard.writeText(text);
+      alert("Copied to clipboard!");
+    }
+  </script>
+</body>
+</html>
