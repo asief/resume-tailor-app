@@ -1,7 +1,36 @@
-from typing import TypedDict
+from dotenv import load_dotenv
+load_dotenv()
+
+import os
+from typing import Optional, TypedDict
+from pydantic import BaseModel, Field
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.staticfiles import StaticFiles
+from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import StateGraph, END
 
-# 1. Shared Memory (State) passed between every agent
+app = FastAPI(title="Resume Tailor - Phase 2 Multi-Agent")
+
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0.2)
+
+
+def extract_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and "text" in item:
+                parts.append(item["text"])
+        return "\n".join(parts)
+    return str(content)
+
+
+# --- 1. Graph State & Reviewer Schema ---
 class ResumeState(TypedDict):
     master_profile: str
     job_description: str
@@ -10,7 +39,52 @@ class ResumeState(TypedDict):
     score: int
     revisions: int
 
-# 2. Node 1: The Writer Agent
+
+class ReviewFeedback(BaseModel):
+    score: int = Field(..., ge=1, le=10, description="Quality and JD alignment score from 1 to 10.")
+    critique: str = Field(..., description="Specific, actionable feedback to improve keyword fit, impact, or strict factual grounding.")
+
+
+# --- 2. Writer & Reviewer Chains ---
+writer_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "You are an expert executive resume writer. Tailor the Master Profile to the Job Description. "
+        "CRITICAL RULE: Never invent companies, titles, dates, metrics, tools, or certifications that do not exist in the Master Profile. "
+        "If Reviewer Critique is provided, address every point while keeping all facts strictly grounded in the Master Profile. "
+        "Output clean, ATS-friendly Markdown only."
+    ),
+    (
+        "human",
+        "MASTER PROFILE:\n{master_profile}\n\n"
+        "JOB DESCRIPTION:\n{job_description}\n\n"
+        "PREVIOUS DRAFT (if any):\n{draft_resume}\n\n"
+        "REVIEWER CRITIQUE (if any):\n{critique}"
+    ),
+])
+writer_chain = writer_prompt | llm
+
+reviewer_prompt = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        "You are a strict hiring manager and ATS auditor. Compare the Tailored Resume against both the Master Profile and Job Description.\n"
+        "Score from 1 to 10 based on:\n"
+        "1. Factual Grounding (deduct heavily if any skill, role, metric, or certification was fabricated beyond the Master Profile).\n"
+        "2. JD Keyword & Qualification Alignment (how well key requirements and domain terms are surfaced).\n"
+        "3. Executive Clarity & Impact (strong action verbs, clean Markdown structure).\n"
+        "Provide concise, concrete critique for improving the next revision."
+    ),
+    (
+        "human",
+        "MASTER PROFILE:\n{master_profile}\n\n"
+        "JOB DESCRIPTION:\n{job_description}\n\n"
+        "TAILORED RESUME DRAFT:\n{draft_resume}"
+    ),
+])
+reviewer_chain = reviewer_prompt | llm.with_structured_output(ReviewFeedback)
+
+
+# --- 3. LangGraph Nodes & Routing ---
 async def writer_node(state: ResumeState) -> dict:
     is_revision = bool(state.get("draft_resume"))
     result = await writer_chain.ainvoke({
@@ -24,7 +98,7 @@ async def writer_node(state: ResumeState) -> dict:
         "revisions": state.get("revisions", 0) + (1 if is_revision else 0),
     }
 
-# 3. Node 2: The Reviewer Agent
+
 async def reviewer_node(state: ResumeState) -> dict:
     feedback: ReviewFeedback = await reviewer_chain.ainvoke({
         "master_profile": state["master_profile"],
@@ -36,19 +110,71 @@ async def reviewer_node(state: ResumeState) -> dict:
         "critique": feedback.critique,
     }
 
-# 4. Conditional Router (The Decision Gate)
+
 def should_continue(state: ResumeState) -> str:
     if state.get("score", 0) >= 8 or state.get("revisions", 0) >= 2:
         return END
     return "writer"
 
-# 5. Wiring the Graph
+
 workflow = StateGraph(ResumeState)
 workflow.add_node("writer", writer_node)
 workflow.add_node("reviewer", reviewer_node)
-
 workflow.set_entry_point("writer")
 workflow.add_edge("writer", "reviewer")
 workflow.add_conditional_edges("reviewer", should_continue, {"writer": "writer", END: END})
 
 resume_graph = workflow.compile()
+
+
+# --- 4. FastAPI Endpoints ---
+@app.get("/health")
+async def health():
+    return {"status": "ok", "phase": 2, "model": MODEL_NAME}
+
+
+@app.post("/tailor-resume")
+async def tailor_resume(
+    master_profile_file: Optional[UploadFile] = File(None),
+    master_profile_text: Optional[str] = Form(None),
+    job_description_file: Optional[UploadFile] = File(None),
+    job_description_text: Optional[str] = Form(None),
+):
+    try:
+        profile = (
+            (await master_profile_file.read()).decode("utf-8", errors="replace")
+            if master_profile_file and master_profile_file.filename
+            else (master_profile_text or "")
+        )
+        jd = (
+            (await job_description_file.read()).decode("utf-8", errors="replace")
+            if job_description_file and job_description_file.filename
+            else (job_description_text or "")
+        )
+
+        if not profile.strip() or not jd.strip():
+            raise HTTPException(status_code=400, detail="Both Master Profile and Job Description are required.")
+
+        final_state = await resume_graph.ainvoke({
+            "master_profile": profile,
+            "job_description": jd,
+            "draft_resume": "",
+            "critique": "",
+            "score": 0,
+            "revisions": 0,
+        })
+
+        return {
+            "tailored_resume": final_state["draft_resume"],
+            "score": final_state["score"],
+            "revisions": final_state["revisions"],
+            "critique": final_state["critique"],
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {str(e)}")
+
+
+app.mount("/", StaticFiles(directory="static", html=True), name="static")
