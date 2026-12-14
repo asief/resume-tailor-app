@@ -14,7 +14,28 @@
       color: #0f172a;
     }
     h1 { margin-bottom: 4px; }
-    .subtitle { color: #475569; margin-bottom: 20px; }
+    .subtitle { color: #475569; margin-bottom: 14px; }
+    .toggle-bar {
+      background: #eff6ff;
+      border: 1px solid #bfdbfe;
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 14px;
+    }
+    .toggle-bar input[type="checkbox"] {
+      width: 17px;
+      height: 17px;
+      cursor: pointer;
+    }
+    .toggle-bar label {
+      font-weight: 600;
+      color: #1e3a8a;
+      cursor: pointer;
+    }
     .grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -95,6 +116,11 @@
   <h1>Resume Tailor</h1>
   <p class="subtitle">Multi-Agent Writer &amp; Reviewer Resume Optimizer</p>
 
+  <div class="toggle-bar">
+    <input type="checkbox" id="useSampleToggle" checked onchange="toggleSampleData()" />
+    <label for="useSampleToggle">Auto-populate sample Master Profile &amp; Job Description (uncheck to clear and enter your own)</label>
+  </div>
+
   <div class="grid">
     <div class="card">
       <div class="card-header">
@@ -102,7 +128,29 @@
         <button type="button" class="clear-btn" onclick="clearField('profileText', 'profileFile')">Clear</button>
       </div>
       <input type="file" id="profileFile" accept=".txt,.md" />
-      <textarea id="profileText"># MOHAMMED ASIEF SIRAJUDEEN
+      <textarea id="profileText" placeholder="Paste your Master Profile here or upload a .md / .txt file..."></textarea>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <label for="jdText">Job Description</label>
+        <button type="button" class="clear-btn" onclick="clearField('jdText', 'jdFile')">Clear</button>
+      </div>
+      <input type="file" id="jdFile" accept=".txt,.md" />
+      <textarea id="jdText" placeholder="Paste the Job Description here or upload a .md / .txt file..."></textarea>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button id="runBtn" onclick="runTailor()">Tailor Resume</button>
+    <button type="button" class="secondary-btn" onclick="copyOutput()">Copy Output</button>
+  </div>
+
+  <div id="meta"></div>
+  <div id="output">Your tailored resume will appear here...</div>
+
+  <script>
+    const SAMPLE_PROFILE = `# MOHAMMED ASIEF SIRAJUDEEN
 Chennai, India | asief1991@gmail.com | www.linkedin.com/in/asief1991
 
 ## EXECUTIVE SUMMARY
@@ -137,16 +185,9 @@ Results-driven Lead Business Analyst, Presales Consultant, and Solution Architec
 
 ## CORE COMPETENCIES
 - **Platforms & AI:** Pega Infinity 25, Pega Constellation UI, App Studio, Agile Studio, DCO, DX API, Pega Process AI, GenAI Blueprint, PowerApps, Power Automate, SharePoint, NICE RPA, RAG & Agentic AI Workflows
-- **Delivery & Strategy:** Agile/Scrum, Requirements Engineering, Target Operating Models (TOM), RFP/RFI Bid Management, Stakeholder Alignment, Telemetry & Process Mining</textarea>
-    </div>
+- **Delivery & Strategy:** Agile/Scrum, Requirements Engineering, Target Operating Models (TOM), RFP/RFI Bid Management, Stakeholder Alignment, Telemetry & Process Mining`;
 
-    <div class="card">
-      <div class="card-header">
-        <label for="jdText">Job Description</label>
-        <button type="button" class="clear-btn" onclick="clearField('jdText', 'jdFile')">Clear</button>
-      </div>
-      <input type="file" id="jdFile" accept=".txt,.md" />
-      <textarea id="jdText">Role: Lead Business Analyst / Solution Consultant – Digital Transformation & AI Automation
+    const SAMPLE_JD = `Role: Lead Business Analyst / Solution Consultant – Digital Transformation & AI Automation
 Location: Chennai, India (Hybrid)
 
 About the Role:
@@ -163,24 +204,29 @@ Required Qualifications:
 - Hands-on expertise in Pega Platform (PCBA/PCSA/PCDC certified preferred), Constellation UI, DX API, and modern Agile delivery methodologies (CSM).
 - Proven track record managing RFP/RFI bid cycles and building client-facing PoCs across Insurance, Healthcare, or Public Sector domains.
 - Strong familiarity with cloud ecosystems (AWS/Azure) and applied Generative AI / intelligent automation use cases.
-- MBA or Engineering degree from a premier institution.</textarea>
-    </div>
-  </div>
+- MBA or Engineering degree from a premier institution.`;
 
-  <div class="actions">
-    <button id="runBtn" onclick="runTailor()">Tailor Resume</button>
-    <button type="button" class="secondary-btn" onclick="copyOutput()">Copy Output</button>
-    <button type="button" class="secondary-btn" onclick="location.reload()">Reset Defaults</button>
-  </div>
+    function toggleSampleData() {
+      const checked = document.getElementById("useSampleToggle").checked;
+      document.getElementById("profileFile").value = "";
+      document.getElementById("jdFile").value = "";
+      if (checked) {
+        document.getElementById("profileText").value = SAMPLE_PROFILE;
+        document.getElementById("jdText").value = SAMPLE_JD;
+      } else {
+        document.getElementById("profileText").value = "";
+        document.getElementById("jdText").value = "";
+      }
+    }
 
-  <div id="meta"></div>
-  <div id="output">Your tailored resume will appear here...</div>
-
-  <script>
     function clearField(textareaId, fileInputId) {
       document.getElementById(textareaId).value = "";
       document.getElementById(fileInputId).value = "";
+      document.getElementById("useSampleToggle").checked = false;
     }
+
+    // Populate automatically as soon as the page loads
+    window.addEventListener("DOMContentLoaded", toggleSampleData);
 
     async function runTailor() {
       const profileFile = document.getElementById("profileFile").files[0];
