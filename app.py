@@ -10,7 +10,7 @@ from typing import Optional, TypedDict
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 from langchain_anthropic import ChatAnthropic
-from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
 
@@ -21,12 +21,13 @@ GATEKEEPER_MODEL = os.getenv("GATEKEEPER_MODEL", "claude-haiku-5-5")
 WRITER_MODEL = os.getenv("WRITER_MODEL", "claude-sonnet-5-5")
 REVIEWER_MODEL = os.getenv("REVIEWER_MODEL", "claude-opus-5-5")
 MAX_REVISIONS = int(os.getenv("MAX_REVISIONS", "4"))
+USE_ANTHROPIC_CACHE = os.getenv("USE_ANTHROPIC_CACHE", "true").lower() == "true"
 
 gatekeeper_llm = ChatAnthropic(model=GATEKEEPER_MODEL)
 writer_llm = ChatAnthropic(model=WRITER_MODEL)
 reviewer_llm = ChatAnthropic(model=REVIEWER_MODEL)
 
-# --- In-Memory SHA-256 Cache (RAM) ---
+# --- Layer 1: In-Memory SHA-256 Response Cache (Exact Master + JD Match) ---
 CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "86400"))  # 24 hours
 CACHE_MAX_ITEMS = int(os.getenv("CACHE_MAX_ITEMS", "200"))
 RESPONSE_CACHE: OrderedDict[str, tuple[float, dict]] = OrderedDict()
@@ -54,6 +55,26 @@ def set_cached_result(key: str, payload: dict) -> None:
     RESPONSE_CACHE.move_to_end(key)
     while len(RESPONSE_CACHE) > CACHE_MAX_ITEMS:
         RESPONSE_CACHE.popitem(last=False)
+
+
+# --- Layer 2: Anthropic Prompt Caching Helper (Caches Static Master Profile Prefix) ---
+def build_cached_system_message(role_instructions: str, master_profile: str) -> SystemMessage:
+    profile_block: dict = {
+        "type": "text",
+        "text": f"MASTER PROFILE (STATIC SOURCE OF TRUTH):\n{master_profile.strip()}",
+    }
+    if USE_ANTHROPIC_CACHE:
+        profile_block["cache_control"] = {"type": "ephemeral"}
+
+    return SystemMessage(
+        content=[
+            {
+                "type": "text",
+                "text": role_instructions,
+            },
+            profile_block,
+        ]
+    )
 
 
 def extract_text(content) -> str:
@@ -115,68 +136,44 @@ class ReviewFeedback(BaseModel):
     )
 
 
-# --- 2. Gatekeeper, Writer & Reviewer Chains ---
-gatekeeper_prompt = ChatPromptTemplate.from_messages([
-    (
-        "system",
-        "You are a candid executive career advisor. Evaluate whether the candidate's Master Profile has realistic, "
-        "transferable alignment with the Job Description BEFORE any resume rewriting happens.\n"
-        "- Score 1-49 (is_fit=False): Completely different profession, missing mandatory domain/technical background, or huge seniority gap that honest tailoring cannot bridge.\n"
-        "- Score 50-100 (is_fit=True): Solid core overlap or realistic adjacent pivot where tailoring will make a strong application.\n"
-        "Be direct, constructive, and specific about missing core qualifications.",
-    ),
-    (
-        "human",
-        "MASTER PROFILE:\n{master_profile}\n\n"
-        "JOB DESCRIPTION:\n{job_description}",
-    ),
-])
-gatekeeper_chain = gatekeeper_prompt | gatekeeper_llm.with_structured_output(FitAssessment)
+# --- 2. System Prompts & Structured Chains ---
+GATEKEEPER_INSTRUCTIONS = (
+    "You are a candid executive career advisor. Evaluate whether the candidate's Master Profile has realistic, "
+    "transferable alignment with the Job Description BEFORE any resume rewriting happens.\n"
+    "- Score 1-49 (is_fit=False): Completely different profession, missing mandatory domain/technical background, "
+    "or huge seniority gap that honest tailoring cannot bridge.\n"
+    "- Score 50-100 (is_fit=True): Solid core overlap or realistic adjacent pivot where tailoring will make a strong application.\n"
+    "Be direct, constructive, and specific about missing core qualifications."
+)
 
-writer_prompt = ChatPromptTemplate.from_messages([
-    (
-        "system",
-        "You are an expert executive resume writer. Tailor the Master Profile to the Job Description. "
-        "CRITICAL RULE: Never invent companies, titles, dates, metrics, tools, or certifications that do not exist in the Master Profile. "
-        "If Reviewer Critique is provided, address every point while keeping all facts strictly grounded in the Master Profile. "
-        "Output clean, ATS-friendly Markdown only.",
-    ),
-    (
-        "human",
-        "MASTER PROFILE:\n{master_profile}\n\n"
-        "JOB DESCRIPTION:\n{job_description}\n\n"
-        "PREVIOUS DRAFT (if any):\n{draft_resume}\n\n"
-        "REVIEWER CRITIQUE (if any):\n{critique}",
-    ),
-])
-writer_chain = writer_prompt | writer_llm
+WRITER_INSTRUCTIONS = (
+    "You are an expert executive resume writer. Tailor the Master Profile to the Job Description. "
+    "CRITICAL RULE: Never invent companies, titles, dates, metrics, tools, or certifications that do not exist in the Master Profile, "
+    "and follow every constraint listed in the Master Profile notes. "
+    "If Reviewer Critique is provided, address every point while keeping all facts strictly grounded in the Master Profile. "
+    "Output clean, ATS-friendly Markdown only."
+)
 
-reviewer_prompt = ChatPromptTemplate.from_messages([
-    (
-        "system",
-        "You are a strict hiring manager and ATS auditor. Compare the Tailored Resume against both the Master Profile and Job Description.\n"
-        "Score from 1 to 100 (as an exact integer, e.g., 82 or 91) based on:\n"
-        "1. Factual Grounding (deduct heavily if any skill, role, metric, or certification was fabricated beyond the Master Profile).\n"
-        "2. JD Keyword & Qualification Alignment (how well key requirements and domain terms are surfaced).\n"
-        "3. Executive Clarity & Impact (strong action verbs, clean Markdown structure).\n"
-        "Provide concise, concrete critique for improving the next revision.",
-    ),
-    (
-        "human",
-        "MASTER PROFILE:\n{master_profile}\n\n"
-        "JOB DESCRIPTION:\n{job_description}\n\n"
-        "TAILORED RESUME DRAFT:\n{draft_resume}",
-    ),
-])
-reviewer_chain = reviewer_prompt | reviewer_llm.with_structured_output(ReviewFeedback)
+REVIEWER_INSTRUCTIONS = (
+    "You are a strict hiring manager and ATS auditor. Compare the Tailored Resume against both the Master Profile and Job Description.\n"
+    "Score from 1 to 100 (as an exact integer, e.g., 82 or 91) based on:\n"
+    "1. Factual Grounding (deduct heavily if any skill, role, metric, constraint, or certification was fabricated or violated beyond the Master Profile).\n"
+    "2. JD Keyword & Qualification Alignment (how well key requirements and domain terms are surfaced).\n"
+    "3. Executive Clarity & Impact (strong action verbs, clean Markdown structure).\n"
+    "Provide concise, concrete critique for improving the next revision."
+)
+
+structured_gatekeeper = gatekeeper_llm.with_structured_output(FitAssessment)
+structured_reviewer = reviewer_llm.with_structured_output(ReviewFeedback)
 
 
 # --- 3. LangGraph Nodes & Routing ---
 async def gatekeeper_node(state: ResumeState) -> dict:
-    assessment: FitAssessment = await gatekeeper_chain.ainvoke({
-        "master_profile": state["master_profile"],
-        "job_description": state["job_description"],
-    })
+    messages = [
+        build_cached_system_message(GATEKEEPER_INSTRUCTIONS, state["master_profile"]),
+        HumanMessage(content=f"JOB DESCRIPTION:\n{state['job_description']}"),
+    ]
+    assessment: FitAssessment = await structured_gatekeeper.ainvoke(messages)
     is_fit = assessment.is_fit and assessment.fit_score >= 50
     return {
         "is_fit": is_fit,
@@ -187,12 +184,17 @@ async def gatekeeper_node(state: ResumeState) -> dict:
 
 async def writer_node(state: ResumeState) -> dict:
     is_revision = bool(state.get("draft_resume"))
-    result = await writer_chain.ainvoke({
-        "master_profile": state["master_profile"],
-        "job_description": state["job_description"],
-        "draft_resume": state.get("draft_resume", "None (first draft)"),
-        "critique": state.get("critique", "None (first draft)"),
-    })
+    messages = [
+        build_cached_system_message(WRITER_INSTRUCTIONS, state["master_profile"]),
+        HumanMessage(
+            content=(
+                f"JOB DESCRIPTION:\n{state['job_description']}\n\n"
+                f"PREVIOUS DRAFT (if any):\n{state.get('draft_resume', 'None (first draft)')}\n\n"
+                f"REVIEWER CRITIQUE (if any):\n{state.get('critique', 'None (first draft)')}"
+            )
+        ),
+    ]
+    result = await writer_llm.ainvoke(messages)
     return {
         "draft_resume": extract_text(result.content),
         "revisions": state.get("revisions", 0) + (1 if is_revision else 0),
@@ -200,11 +202,16 @@ async def writer_node(state: ResumeState) -> dict:
 
 
 async def reviewer_node(state: ResumeState) -> dict:
-    feedback: ReviewFeedback = await reviewer_chain.ainvoke({
-        "master_profile": state["master_profile"],
-        "job_description": state["job_description"],
-        "draft_resume": state["draft_resume"],
-    })
+    messages = [
+        build_cached_system_message(REVIEWER_INSTRUCTIONS, state["master_profile"]),
+        HumanMessage(
+            content=(
+                f"JOB DESCRIPTION:\n{state['job_description']}\n\n"
+                f"TAILORED RESUME DRAFT:\n{state['draft_resume']}"
+            )
+        ),
+    ]
+    feedback: ReviewFeedback = await structured_reviewer.ainvoke(messages)
     prev_best = state.get("best_score", 0)
     if feedback.score >= prev_best:
         best_score = feedback.score
@@ -255,7 +262,8 @@ async def health():
         "reviewer_model": REVIEWER_MODEL,
         "target_score": 90,
         "max_revisions": MAX_REVISIONS,
-        "cache_entries": len(RESPONSE_CACHE),
+        "anthropic_prompt_caching": USE_ANTHROPIC_CACHE,
+        "response_cache_entries": len(RESPONSE_CACHE),
     }
 
 
