@@ -11,7 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 app = FastAPI(title="Resume Tailor")
 
 # Reads GEMINI_MODEL from Render env vars if set, otherwise defaults to gemini-2.5-flash
-MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 llm = ChatGoogleGenerativeAI(model=MODEL_NAME, temperature=0.2)
 
 writer_prompt = ChatPromptTemplate.from_messages([
