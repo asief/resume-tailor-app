@@ -3,51 +3,185 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Resume Tailor — Test Bench</title>
+  <title>Resume Tailor - Multi-Agent</title>
   <style>
-    * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 920px; margin: 1.5rem auto; padding: 0 1rem; color: #1f2937; background: #f3f4f6; }
-    h2 { margin-bottom: 0.25rem; }
-    .sub { color: #6b7280; margin-top: 0; margin-bottom: 1.25rem; font-size: 0.95rem; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
-    .card { border: 1px solid #d1d5db; border-radius: 10px; padding: 1rem; background: #ffffff; }
-    label { display: block; font-weight: 600; margin-bottom: 0.5rem; }
-    input[type="file"] { width: 100%; margin-bottom: 0.6rem; font-size: 0.9rem; }
-    textarea { width: 100%; height: 140px; padding: 0.6rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: inherit; font-size: 0.9rem; resize: vertical; }
-    .actions { display: flex; gap: 0.75rem; margin-bottom: 1rem; }
-    button { flex: 1; background: #2563eb; color: white; border: none; padding: 0.85rem; border-radius: 8px; font-size: 1rem; font-weight: 600; cursor: pointer; }
-    button:disabled { background: #93c5fd; cursor: not-allowed; }
-    button.secondary { flex: 0 0 auto; background: #374151; padding: 0.85rem 1.25rem; }
-    #meta { margin-bottom: 0.75rem; font-weight: 600; color: #059669; }
-    pre { white-space: pre-wrap; word-wrap: break-word; background: #111827; color: #f3f4f6; padding: 1.15rem; border-radius: 10px; line-height: 1.55; font-size: 0.92rem; min-height: 160px; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      max-width: 1100px;
+      margin: 24px auto;
+      padding: 0 16px;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    h1 { margin-bottom: 4px; }
+    .subtitle { color: #475569; margin-bottom: 20px; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 768px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 16px;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    label { font-weight: 600; }
+    textarea {
+      width: 100%;
+      height: 260px;
+      padding: 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      box-sizing: border-box;
+      resize: vertical;
+      margin-top: 8px;
+    }
+    .actions {
+      margin: 18px 0;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    button {
+      padding: 10px 18px;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    #runBtn { background: #2563eb; color: #ffffff; }
+    #runBtn:disabled { background: #94a3b8; cursor: not-allowed; }
+    .secondary-btn { background: #e2e8f0; color: #1e293b; }
+    .clear-btn {
+      background: #fee2e2;
+      color: #991b1b;
+      padding: 4px 10px;
+      font-size: 12px;
+    }
+    #meta {
+      font-weight: 600;
+      color: #15803d;
+      margin-bottom: 10px;
+      min-height: 20px;
+    }
+    #output {
+      white-space: pre-wrap;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 16px;
+      min-height: 220px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      line-height: 1.5;
+    }
   </style>
 </head>
 <body>
-  <h2>Resume Tailor — Agent Test Bench</h2>
-  <p class="sub">Upload .txt/.md files or paste multi-page text directly below.</p>
+  <h1>Resume Tailor</h1>
+  <p class="subtitle">Multi-Agent Writer &amp; Reviewer Resume Optimizer</p>
 
   <div class="grid">
     <div class="card">
-      <label>1. Master Profile</label>
+      <div class="card-header">
+        <label for="profileText">Master Profile</label>
+        <button type="button" class="clear-btn" onclick="clearField('profileText', 'profileFile')">Clear</button>
+      </div>
       <input type="file" id="profileFile" accept=".txt,.md" />
-      <textarea id="profileText" placeholder="Or paste your 10-page master profile here..."></textarea>
+      <textarea id="profileText"># MOHAMMED ASIEF SIRAJUDEEN
+Chennai, India | asief1991@gmail.com | www.linkedin.com/in/asief1991
+
+## EXECUTIVE SUMMARY
+Results-driven Lead Business Analyst, Presales Consultant, and Solution Architect with 10+ years of experience driving enterprise digital transformations, process automation, and AI-led engagements across Public Sector, Insurance, and Healthcare domains. Proven track record architecting scalable low-code/BPM platforms, leading global RFP/RFI bid cycles across hunting and farming accounts, and delivering high-volume government and commercial workflows.
+
+## CERTIFICATIONS & EDUCATION
+- **Certifications:** Pega Certified Business Architect (PCBA), Pega Certified System Architect (PCSA), Pega Certified Decisioning Consultant (PCDC), Pega GenAI Blueprint & Process AI Essentials, Certified Scrum Master (CSM), AWS Certified Cloud Practitioner, Microsoft Azure Fundamentals (AZ-900)
+- **Education:** MBA (Marketing & Systems), National Institute of Technology (NIT) Trichy (2018) | B.Tech (Mechanical Engineering), Crescent University, Chennai (2013)
+
+## PROFESSIONAL EXPERIENCE
+
+### Lead Business Analyst & Presales Consultant | Cognizant Worldwide
+*June 2022 – Present*
+- **HMRC Digital Modernization (UK Public Sector):** Architected a unified Pega-driven digital entry point handling 1.02M+ annual tax registrations, including the Vaping Products Duty Registration Case Management application.
+- **Workflow & Automation Engineering:** Designed automated workflows for instant Tax ID (UTR) generation using front-end data playback, championed tactical NICE RPA bot integration to eliminate manual back-office handoffs, and analyzed Pega Insights telemetry to optimize user drop-off rates.
+- **US Healthcare & Insurance Engagements:** Automated intelligent case routing and decisioning across provider credentialing and inventory workflows using Pega Process AI, GenAI, and Pega Constellation UI.
+- **Presales & Solutions:** Led discovery workshops, authored functional architectures and Pega GenAI Blueprints, and built rapid proof-of-concepts (PoCs) for hunting and farming opportunities across Public Sector and Healthcare verticals.
+
+### Senior Business Analyst & Presales Consultant | Capgemini Technologies
+*July 2021 – June 2022*
+- Authored end-to-end RFP and RFI technical and functional responses, solution proposals, effort/delivery estimates, and interactive PoCs for enterprise transformation bids, including TNB Malaysia.
+- Translated complex business requirements into Target Operating Models (TOM), epics, and user stories across Agile delivery pods.
+
+### Business Analyst, Presales Consultant & Global Bid Manager | Hexaware Technologies
+*May 2018 – July 2021*
+- Managed global presales bid lifecycles across Insurance and Healthcare accounts, coordinating cross-functional architecture, pricing, and delivery teams to win multi-year transformation deals.
+- Redesigned client onboarding and voluntary benefits administration workflows for Trustmark, improving straight-through processing (STP) and reducing cycle times.
+
+### Software Developer | Infosys Technologies
+*October 2013 – July 2016*
+- Designed functional use cases and developed enterprise software modules for a global aviation client, collaborating across QA and release cycles.
+
+## CORE COMPETENCIES
+- **Platforms & AI:** Pega Infinity 25, Pega Constellation UI, App Studio, Agile Studio, DCO, DX API, Pega Process AI, GenAI Blueprint, PowerApps, Power Automate, SharePoint, NICE RPA, RAG & Agentic AI Workflows
+- **Delivery & Strategy:** Agile/Scrum, Requirements Engineering, Target Operating Models (TOM), RFP/RFI Bid Management, Stakeholder Alignment, Telemetry & Process Mining</textarea>
     </div>
+
     <div class="card">
-      <label>2. Job Description</label>
+      <div class="card-header">
+        <label for="jdText">Job Description</label>
+        <button type="button" class="clear-btn" onclick="clearField('jdText', 'jdFile')">Clear</button>
+      </div>
       <input type="file" id="jdFile" accept=".txt,.md" />
-      <textarea id="jdText" placeholder="Or paste the target job description here..."></textarea>
+      <textarea id="jdText">Role: Lead Business Analyst / Solution Consultant – Digital Transformation & AI Automation
+Location: Chennai, India (Hybrid)
+
+About the Role:
+We are seeking an experienced Lead Business Analyst and Solution Consultant to bridge enterprise business strategy and intelligent automation delivery across our Banking, Insurance, and Public Sector practice. You will partner with client executives, product owners, and engineering leads to design scalable case management workflows, drive presales solutioning, and embed AI-driven decisioning into high-volume customer journeys.
+
+Key Responsibilities:
+- Lead end-to-end requirements discovery, Directly Capture Objectives (DCO) workshops, and functional solution design for enterprise case management and low-code transformation programs.
+- Partner with sales and account teams on RFP/RFI responses, estimation, Target Operating Models (TOM), and live proof-of-concept (PoC) demonstrations for both new logos and existing accounts.
+- Architect intelligent workflow automation combining BPM platforms (Pega Infinity / Constellation UI), RPA, and GenAI/Process AI capabilities to maximize straight-through processing (STP).
+- Define user stories, acceptance criteria, and telemetry KPIs within Agile/Scrum delivery teams, ensuring seamless collaboration across developers, QA, and business stakeholders.
+
+Required Qualifications:
+- 8+ years of experience as a Lead Business Analyst, Functional Architect, or Presales Consultant in enterprise digital transformation.
+- Hands-on expertise in Pega Platform (PCBA/PCSA/PCDC certified preferred), Constellation UI, DX API, and modern Agile delivery methodologies (CSM).
+- Proven track record managing RFP/RFI bid cycles and building client-facing PoCs across Insurance, Healthcare, or Public Sector domains.
+- Strong familiarity with cloud ecosystems (AWS/Azure) and applied Generative AI / intelligent automation use cases.
+- MBA or Engineering degree from a premier institution.</textarea>
     </div>
   </div>
 
   <div class="actions">
     <button id="runBtn" onclick="runTailor()">Tailor Resume</button>
-    <button class="secondary" onclick="copyOutput()">Copy Output</button>
+    <button type="button" class="secondary-btn" onclick="copyOutput()">Copy Output</button>
+    <button type="button" class="secondary-btn" onclick="location.reload()">Reset Defaults</button>
   </div>
 
   <div id="meta"></div>
-  <pre id="output">Ready. Add your profile and job description, then click "Tailor Resume"...</pre>
+  <div id="output">Your tailored resume will appear here...</div>
 
   <script>
+    function clearField(textareaId, fileInputId) {
+      document.getElementById(textareaId).value = "";
+      document.getElementById(fileInputId).value = "";
+    }
+
     async function runTailor() {
       const profileFile = document.getElementById("profileFile").files[0];
       const jdFile = document.getElementById("jdFile").files[0];
