@@ -246,7 +246,7 @@ def get_authenticated_user(authorization: Optional[str] = Header(None)) -> tuple
 # LangGraph 3-Agent Pipeline (Gatekeeper -> Writer <-> Reviewer)
 # ---------------------------------------------------------------------------
 gatekeeper_llm = ChatAnthropic(
-    model="claude-3-5-haiku-latest",
+    model="claude-haiku-4-5-20251001",
     temperature=0,
     max_tokens=512,
 ).with_structured_output(GatekeeperOutput)
