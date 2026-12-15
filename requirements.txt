@@ -7,4 +7,5 @@ langchain-core
 pydantic
 langgraph
 supabase
+reportlab
 
