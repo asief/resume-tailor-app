@@ -56,7 +56,10 @@ class GatekeeperOutput(BaseModel):
 
 class ReviewerOutput(BaseModel):
     score: int = Field(description="Overall ATS, template compliance, and factual grounding score from 0 to 100.")
-    critique: str = Field(description="Actionable feedback to improve keyword alignment, template structure, or grounding.")
+    critique: str = Field(
+        default="Improve alignment with high-priority job description keywords and ensure strict template compliance.",
+        description="Actionable feedback to improve keyword alignment, template structure, or grounding.",
+    )
 
 
 class ResumeState(TypedDict):
@@ -233,7 +236,12 @@ def markdown_to_pdf_bytes(md_text: str) -> bytes:
             elif in_header and header_line_count == 1:
                 header_line_count += 1
                 story.append(Paragraph(format_inline(line), contact_style))
-            elif line.startswith("Engagements:") or line.startswith("Client:") or line.startswith("*Engagements:") or line.startswith("*Client:"):
+            elif (
+                line.startswith("Engagements:")
+                or line.startswith("Client:")
+                or line.startswith("*Engagements:")
+                or line.startswith("*Client:")
+            ):
                 story.append(Paragraph(format_inline(line.strip("*")), engagement_style))
             else:
                 story.append(Paragraph(format_inline(line), body_style))
@@ -287,7 +295,7 @@ writer_llm = ChatAnthropic(
     model="claude-sonnet-4-6",
     temperature=0.2,
     max_tokens=3200,
-    streaming=True,
+    streaming=False,
 )
 
 reviewer_llm = ChatAnthropic(
@@ -349,7 +357,7 @@ REVIEWER_SYSTEM = (
     "Verify: (1) Every fact, title, date, metric, and skill is strictly supported by the Master Profile and obeys all constraints in the Master Profile; "
     "(2) The output strictly follows the required template sections (# NAME, bold headline, contact line, ## Summary, ## Core Competencies with pipe-separated skills and **Tools:** line, ## Experience with ### Role | Company | MM/YYYY - MM/YYYY, ## Certifications, ## Education); "
     "(3) High-priority JD keywords from the Master Profile are strongly represented. "
-    "Provide a score (0-100) and concise, actionable revision instructions."
+    "Provide a numeric score (0-100) and concise, actionable critique instructions."
 )
 
 
@@ -448,6 +456,13 @@ async def reviewer_node(state: ResumeState) -> dict[str, Any]:
         ]
     )
 
+    critique_text = (review.critique or "").strip()
+    if not critique_text and review.score < PASS_SCORE_THRESHOLD:
+        critique_text = (
+            "Strengthen alignment with key requirements and terminology from the Job Description "
+            "while strictly preserving all facts and template rules from the Master Profile."
+        )
+
     best_score = state.get("best_score", 0)
     best_resume = state.get("best_resume", "")
     if review.score >= best_score or not best_resume:
@@ -456,7 +471,7 @@ async def reviewer_node(state: ResumeState) -> dict[str, Any]:
 
     return {
         "score": review.score,
-        "critique": review.critique,
+        "critique": critique_text,
         "best_score": best_score,
         "best_resume": best_resume,
     }
@@ -632,7 +647,7 @@ async def tailor_resume_stream(
                 yield sse_event({"type": "done", "data": {**cached, "cached": True}})
                 return
 
-            yield sse_event({"type": "status", "message": "Gatekeeper agent evaluating role fit..."})
+            yield sse_event({"type": "status", "message": "Step 1/3: Gatekeeper agent evaluating role fit..."})
 
             initial_state: ResumeState = {
                 "master_profile": profile,
@@ -653,27 +668,46 @@ async def tailor_resume_stream(
 
             async for event in resume_graph.astream_events(initial_state, version="v2"):
                 kind = event["event"]
-                node_name = event.get("metadata", {}).get("langgraph_node", "")
+                name = event.get("name", "")
 
-                if kind == "on_chain_start" and event.get("name") == "writer":
+                if kind == "on_chain_end" and name == "gatekeeper":
+                    out = event["data"].get("output") or {}
+                    if out.get("is_fit"):
+                        yield sse_event({
+                            "type": "status",
+                            "message": f"Gatekeeper passed (Fit: {out.get('fit_score')}/100). Handing off to Writer...",
+                        })
+
+                elif kind == "on_chain_start" and name == "writer":
                     writer_pass += 1
                     label = (
-                        "Writer agent drafting tailored resume in template format..."
+                        "Step 2/3: Writer agent drafting initial resume (Draft 1)..."
                         if writer_pass == 1
-                        else f"Writer agent applying Reviewer feedback (Revision {writer_pass - 1} of {MAX_REVISIONS})..."
+                        else f"Writer agent revising resume based on Reviewer critique (Revision {writer_pass - 1} of {MAX_REVISIONS})..."
                     )
-                    yield sse_event({"type": "status", "message": label, "reset_draft": True})
+                    yield sse_event({"type": "status", "message": label})
 
-                elif kind == "on_chain_start" and event.get("name") == "reviewer":
-                    yield sse_event({"type": "status", "message": "Reviewer agent auditing template & factual grounding..."})
+                elif kind == "on_chain_start" and name == "reviewer":
+                    yield sse_event({
+                        "type": "status",
+                        "message": f"Step 3/3: Opus Reviewer auditing Draft {writer_pass} for ATS score & grounding...",
+                    })
 
-                elif kind == "on_chat_model_stream" and node_name == "writer":
-                    chunk = event["data"]["chunk"]
-                    token_text = extract_text(chunk.content)
-                    if token_text:
-                        yield sse_event({"type": "token", "text": token_text})
+                elif kind == "on_chain_end" and name == "reviewer":
+                    out = event["data"].get("output") or {}
+                    rev_score = out.get("score", 0)
+                    if rev_score >= PASS_SCORE_THRESHOLD or writer_pass > MAX_REVISIONS:
+                        yield sse_event({
+                            "type": "status",
+                            "message": f"Reviewer approved resume (Score: {rev_score}/100). Finalizing...",
+                        })
+                    else:
+                        yield sse_event({
+                            "type": "status",
+                            "message": f"Reviewer scored {rev_score}/100 (below {PASS_SCORE_THRESHOLD}). Sending back to Writer for revision...",
+                        })
 
-                elif kind == "on_chain_end" and event.get("name") == "LangGraph":
+                elif kind == "on_chain_end" and name == "LangGraph":
                     output = event["data"].get("output")
                     if isinstance(output, dict):
                         final_state.update(output)

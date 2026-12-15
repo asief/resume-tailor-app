@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Resume Tailor - Multi-User</title>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2](https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2)"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/marked/marked.min.js](https://cdn.jsdelivr.net/npm/marked/marked.min.js)"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js](https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js)"></script>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -209,7 +209,7 @@
       color: #64748b;
     }
 
-    /* EXACT EXECUTIVE RESUME TEMPLATE STYLING INSIDE RICH TEXT EDITOR */
+    /* EXECUTIVE RESUME TEMPLATE STYLING INSIDE RICH TEXT EDITOR */
     #editor {
       padding: 36px 46px;
       min-height: 420px;
@@ -372,7 +372,7 @@
         <span class="toolbar-hint">Click anywhere below to edit text directly before downloading PDF</span>
       </div>
       <div id="editor" contenteditable="true" spellcheck="true">
-        <p style="color:#64748b;">Your tailored resume will appear here in your executive template format—ready to edit and download as PDF...</p>
+        <p style="color:#64748b;">Your Reviewer-approved tailored resume will appear here in your executive template format—ready to edit and download as PDF...</p>
       </div>
     </div>
   </div>
@@ -538,7 +538,7 @@
       document.getElementById("profileText").value = "";
       document.getElementById("jdText").value = "";
       document.getElementById("editor").innerHTML =
-        '<p style="color:#64748b;">Your tailored resume will appear here in your executive template format—ready to edit and download as PDF...</p>';
+        '<p style="color:#64748b;">Your Reviewer-approved tailored resume will appear here in your executive template format—ready to edit and download as PDF...</p>';
       document.getElementById("meta").textContent = "";
     }
 
@@ -634,11 +634,10 @@
       btn.disabled = true;
       pdfBtn.disabled = true;
       hasGeneratedResume = false;
-      let streamingDraft = "";
 
       meta.style.color = "#1e3a8a";
       meta.textContent = "Connecting to agents...";
-      editor.innerHTML = '<p style="color:#64748b;">Waiting for Gatekeeper evaluation...</p>';
+      editor.innerHTML = '<p style="color:#64748b;"><em>Waiting for Gatekeeper evaluation...</em></p>';
 
       const formData = new FormData();
       if (profileFile) formData.append("master_profile_file", profileFile);
@@ -677,12 +676,7 @@
             if (msg.type === "status") {
               meta.style.color = "#1e3a8a";
               meta.textContent = msg.message;
-              if (msg.reset_draft) {
-                streamingDraft = "";
-              }
-            } else if (msg.type === "token") {
-              streamingDraft += msg.text;
-              editor.innerHTML = marked.parse(streamingDraft);
+              editor.innerHTML = `<p style="color:#64748b;"><em>${msg.message}</em></p>`;
             } else if (msg.type === "error") {
               throw new Error(msg.message);
             } else if (msg.type === "done") {
@@ -700,7 +694,7 @@
               }
 
               meta.style.color = "#15803d";
-              meta.textContent = `Role Fit: ${data.fit_score}/100 | Reviewer Score: ${data.score}/100 | Revisions: ${data.revisions ?? 0}${cacheTag}`;
+              meta.textContent = `Role Fit: ${data.fit_score}/100 | Opus Reviewer Score: ${data.score}/100 | Revisions: ${data.revisions ?? 0}${cacheTag}`;
               const finalMarkdown = data.tailored_resume || "";
               editor.innerHTML = marked.parse(finalMarkdown);
               hasGeneratedResume = Boolean(finalMarkdown.trim());
@@ -710,7 +704,7 @@
         }
       } catch (err) {
         meta.style.color = "#b91c1c";
-        meta.textContent = "Stream interrupted";
+        meta.textContent = "Workflow interrupted";
         editor.textContent = "Error: " + err.message;
       } finally {
         btn.disabled = false;
