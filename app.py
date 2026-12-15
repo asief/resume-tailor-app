@@ -25,7 +25,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 
-MAX_REVISIONS = 2
+MAX_REVISIONS = 4
 PASS_SCORE_THRESHOLD = 85
 
 app = FastAPI(title="Resume Tailor Multi-Agent Engine")
@@ -292,7 +292,7 @@ gatekeeper_llm = ChatAnthropic(
 ).with_structured_output(GatekeeperOutput)
 
 writer_llm = ChatAnthropic(
-    model="claude-sonnet-4-6",
+    model="claude-opus-4-6",
     temperature=0.2,
     max_tokens=3200,
     streaming=False,
