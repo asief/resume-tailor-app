@@ -25,16 +25,14 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 
-MAX_REVISIONS = 2  # Reduced to 2 loops for faster turnaround
+MAX_REVISIONS = 2
 PASS_SCORE_THRESHOLD = 85
 
 app = FastAPI(title="Resume Tailor Multi-Agent Engine")
 
-# Ensure static directory exists and mount it
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
-# In-memory exact-match cache for identical (master_profile + job_description) pairs
 RESULT_CACHE: dict[str, dict[str, Any]] = {}
 
 
@@ -57,8 +55,8 @@ class GatekeeperOutput(BaseModel):
 
 
 class ReviewerOutput(BaseModel):
-    score: int = Field(description="Overall ATS and factual grounding score from 0 to 100.")
-    critique: str = Field(description="Actionable feedback to improve keyword alignment, metrics, or grounding.")
+    score: int = Field(description="Overall ATS, template compliance, and factual grounding score from 0 to 100.")
+    critique: str = Field(description="Actionable feedback to improve keyword alignment, template structure, or grounding.")
 
 
 class ResumeState(TypedDict):
@@ -76,7 +74,7 @@ class ResumeState(TypedDict):
 
 
 # ---------------------------------------------------------------------------
-# Helpers: Caching, Text Extraction & PDF Rendering
+# Helpers: Caching, Text Extraction & Template-Matched PDF Rendering
 # ---------------------------------------------------------------------------
 def make_cache_key(profile: str, jd: str) -> str:
     normalized = f"{profile.strip()}|||{jd.strip()}"
@@ -109,68 +107,87 @@ def extract_text(content: Any) -> str:
 
 
 def markdown_to_pdf_bytes(md_text: str) -> bytes:
+    """Renders Markdown matching the exact executive resume template layout."""
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=LETTER,
         leftMargin=0.6 * inch,
         rightMargin=0.6 * inch,
-        topMargin=0.55 * inch,
-        bottomMargin=0.55 * inch,
+        topMargin=0.5 * inch,
+        bottomMargin=0.5 * inch,
     )
 
     styles = getSampleStyleSheet()
     name_style = ParagraphStyle(
-        "ResumeName",
+        "TemplateName",
         parent=styles["Heading1"],
         fontName="Helvetica-Bold",
-        fontSize=16,
-        leading=20,
+        fontSize=15.5,
+        leading=19,
         spaceAfter=2,
         textColor="#0f172a",
     )
+    headline_style = ParagraphStyle(
+        "TemplateHeadline",
+        parent=styles["Normal"],
+        fontName="Helvetica-Bold",
+        fontSize=10,
+        leading=13.5,
+        spaceAfter=2,
+        textColor="#1e293b",
+    )
     contact_style = ParagraphStyle(
-        "ResumeContact",
+        "TemplateContact",
         parent=styles["Normal"],
         fontName="Helvetica",
         fontSize=9.5,
         leading=13,
-        spaceAfter=8,
-        textColor="#334155",
+        spaceAfter=6,
+        textColor="#475569",
     )
     h2_style = ParagraphStyle(
-        "ResumeSection",
+        "TemplateSection",
         parent=styles["Heading2"],
         fontName="Helvetica-Bold",
         fontSize=11,
         leading=14,
-        spaceBefore=10,
-        spaceAfter=3,
-        textColor="#1e3a8a",
-    )
-    h3_style = ParagraphStyle(
-        "ResumeRole",
-        parent=styles["Heading3"],
-        fontName="Helvetica-Bold",
-        fontSize=10,
-        leading=13,
-        spaceBefore=6,
+        spaceBefore=9,
         spaceAfter=2,
         textColor="#0f172a",
     )
+    h3_style = ParagraphStyle(
+        "TemplateRole",
+        parent=styles["Heading3"],
+        fontName="Helvetica-Bold",
+        fontSize=10,
+        leading=13.5,
+        spaceBefore=6,
+        spaceAfter=1.5,
+        textColor="#0f172a",
+    )
+    engagement_style = ParagraphStyle(
+        "TemplateEngagement",
+        parent=styles["Normal"],
+        fontName="Helvetica-Oblique",
+        fontSize=9.2,
+        leading=12.5,
+        spaceAfter=3,
+        textColor="#334155",
+    )
     body_style = ParagraphStyle(
-        "ResumeBody",
+        "TemplateBody",
         parent=styles["Normal"],
         fontName="Helvetica",
         fontSize=9.5,
-        leading=13,
-        spaceAfter=3,
+        leading=13.2,
+        spaceAfter=3.5,
         textColor="#1e293b",
     )
     bullet_style = ParagraphStyle(
-        "ResumeBullet",
+        "TemplateBullet",
         parent=body_style,
-        leftIndent=14,
+        leftIndent=13,
         firstLineIndent=-8,
         spaceAfter=2.5,
     )
@@ -179,32 +196,47 @@ def markdown_to_pdf_bytes(md_text: str) -> bytes:
         text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
         text = re.sub(r"\*(.+?)\*", r"<i>\1</i>", text)
+        text = re.sub(r"<u>(.+?)</u>", r"<u>\1</u>", text)
         return text
 
     story = []
     lines = md_text.splitlines()
-    saw_h1 = False
+    header_line_count = 0
+    in_header = False
 
     for raw_line in lines:
         line = raw_line.strip()
         if not line:
-            story.append(Spacer(1, 3))
+            story.append(Spacer(1, 2.5))
             continue
 
         if line.startswith("# "):
-            saw_h1 = True
-            story.append(Paragraph(format_inline(line[2:].strip()), name_style))
+            in_header = True
+            header_line_count = 0
+            story.append(Paragraph(format_inline(line[2:].strip().upper()), name_style))
         elif line.startswith("## "):
-            story.append(Paragraph(format_inline(line[3:].strip().upper()), h2_style))
-            story.append(HRFlowable(width="100%", thickness=0.6, color="#cbd5e1", spaceBefore=0, spaceAfter=4))
+            in_header = False
+            story.append(Paragraph(format_inline(line[3:].strip()), h2_style))
+            story.append(HRFlowable(width="100%", thickness=0.75, color="#94a3b8", spaceBefore=0, spaceAfter=4))
         elif line.startswith("### "):
+            in_header = False
             story.append(Paragraph(format_inline(line[4:].strip()), h3_style))
         elif line.startswith("- ") or line.startswith("* "):
+            in_header = False
             bullet_text = format_inline(line[2:].strip())
             story.append(Paragraph(f"•  {bullet_text}", bullet_style))
         else:
-            style_to_use = contact_style if saw_h1 and len(story) <= 2 else body_style
-            story.append(Paragraph(format_inline(line), style_to_use))
+            if in_header and header_line_count == 0:
+                header_line_count += 1
+                clean_headline = line.strip("*")
+                story.append(Paragraph(format_inline(clean_headline), headline_style))
+            elif in_header and header_line_count == 1:
+                header_line_count += 1
+                story.append(Paragraph(format_inline(line), contact_style))
+            elif line.startswith("Engagements:") or line.startswith("Client:") or line.startswith("*Engagements:") or line.startswith("*Client:"):
+                story.append(Paragraph(format_inline(line.strip("*")), engagement_style))
+            else:
+                story.append(Paragraph(format_inline(line), body_style))
 
     if not story:
         story.append(Paragraph("Empty resume content.", body_style))
@@ -254,7 +286,7 @@ gatekeeper_llm = ChatAnthropic(
 writer_llm = ChatAnthropic(
     model="claude-sonnet-4-20250514",
     temperature=0.2,
-    max_tokens=3000,
+    max_tokens=3200,
     streaming=True,
 )
 
@@ -272,22 +304,51 @@ GATEKEEPER_SYSTEM = (
     "without fabricating skills, degrees, or years of experience."
 )
 
-WRITER_SYSTEM = (
-    "You are an executive resume writer and ATS optimization specialist. "
-    "Create a tailored, single-page or concise two-page Markdown resume strictly grounded in the candidate's Master Profile. "
-    "RULES:\n"
-    "1. NEVER invent employers, job titles, dates, metrics, or certifications not present in the Master Profile.\n"
-    "2. Respect any explicit constraints written inside the Master Profile (such as forbidden titles or framing rules).\n"
-    "3. Mirror high-priority keywords and terminology from the Job Description naturally.\n"
-    "4. Output clean, well-structured Markdown only (# Name, contact line, ## Sections, ### Role | Company, bullet points). "
-    "Do NOT wrap output in ```markdown fences or add conversational commentary."
-)
+WRITER_SYSTEM = """You are an executive resume writer and ATS optimization specialist.
+Generate a tailored resume in clean Markdown that strictly follows the EXACT template structure and section order below:
+
+# FULL NAME IN ALL CAPS
+**Target Role Title | Key Domain Pillar 1 | Key Domain Pillar 2 | Key Domain Pillar 3**
+City, Country | Phone | Email
+
+## Summary
+One concise, high-impact paragraph (4–6 sentences) tailored directly to the target Job Description.
+
+## Core Competencies
+Skill 1 | Skill 2 | Skill 3 | Skill 4 | Skill 5 | Skill 6 | Skill 7 | Skill 8 | Skill 9 | Skill 10
+
+**Tools:** Comma-separated list of relevant tools, platforms, and frameworks from the Master Profile.
+
+## Experience
+
+### Role Title | Organisation Name | MM/YYYY - Present
+Engagements: Brief context line (client, sector, location, dates) if applicable.
+- Action-oriented bullet point grounded strictly in the Master Profile.
+- Action-oriented bullet point with confirmed metrics where applicable.
+
+### Previous Role Title | Previous Organisation | MM/YYYY - MM/YYYY
+Client: Brief client/sector line if applicable.
+- Action-oriented bullet point.
+
+## Certifications
+- Certification Name, Issuing Body
+- Certification Name
+
+## Education
+- Degree Name, Institution Name | YYYY - YYYY
+
+STRICT RULES:
+1. NEVER invent employers, job titles, dates, metrics, or certifications not present in the Master Profile.
+2. Respect every explicit constraint written inside the Master Profile (such as forbidden titles, framing rules, or metric wording).
+3. Use the exact section headings (`## Summary`, `## Core Competencies`, `## Experience`, `## Certifications`, `## Education`) and `MM/YYYY` date format in role headers.
+4. Output clean Markdown ONLY—do NOT wrap output in ```markdown fences or add conversational commentary."""
 
 REVIEWER_SYSTEM = (
-    "You are a strict ATS and factual-grounding auditor. "
+    "You are a strict ATS, template-compliance, and factual-grounding auditor. "
     "Compare the Draft Resume against both the Master Profile and the Job Description. "
-    "Deduct points heavily if ANY fact, title, metric, or skill in the Draft Resume is not supported by the Master Profile, "
-    "or if major JD keywords from the Master Profile were missed. "
+    "Verify: (1) Every fact, title, date, metric, and skill is strictly supported by the Master Profile and obeys all constraints in the Master Profile; "
+    "(2) The output strictly follows the required template sections (# NAME, bold headline, contact line, ## Summary, ## Core Competencies with pipe-separated skills and **Tools:** line, ## Experience with ### Role | Company | MM/YYYY - MM/YYYY, ## Certifications, ## Education); "
+    "(3) High-priority JD keywords from the Master Profile are strongly represented. "
     "Provide a score (0-100) and concise, actionable revision instructions."
 )
 
@@ -327,9 +388,9 @@ async def writer_node(state: ResumeState) -> dict[str, Any]:
     critique = state.get("critique", "")
 
     instruction = (
-        "Generate the initial tailored resume in clean Markdown."
+        "Generate the initial tailored resume in the exact required Markdown template format."
         if not critique
-        else f"Revise the previous draft resume to resolve every point in this Reviewer critique:\n{critique}\n\nPREVIOUS DRAFT:\n{state['draft_resume']}"
+        else f"Revise the previous draft resume to resolve every point in this Reviewer critique while preserving the exact template structure:\n{critique}\n\nPREVIOUS DRAFT:\n{state['draft_resume']}"
     )
 
     human_blocks = [
@@ -597,14 +658,14 @@ async def tailor_resume_stream(
                 if kind == "on_chain_start" and event.get("name") == "writer":
                     writer_pass += 1
                     label = (
-                        "Writer agent drafting initial tailored resume..."
+                        "Writer agent drafting tailored resume in template format..."
                         if writer_pass == 1
                         else f"Writer agent applying Reviewer feedback (Revision {writer_pass - 1} of {MAX_REVISIONS})..."
                     )
                     yield sse_event({"type": "status", "message": label, "reset_draft": True})
 
                 elif kind == "on_chain_start" and event.get("name") == "reviewer":
-                    yield sse_event({"type": "status", "message": "Reviewer agent auditing factual grounding & ATS score..."})
+                    yield sse_event({"type": "status", "message": "Reviewer agent auditing template & factual grounding..."})
 
                 elif kind == "on_chat_model_stream" and node_name == "writer":
                     chunk = event["data"]["chunk"]
