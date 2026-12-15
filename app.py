@@ -7,14 +7,19 @@ import time
 from collections import OrderedDict
 from typing import Optional, TypedDict
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, StateGraph
 from pydantic import BaseModel, Field
+from supabase import Client, ClientOptions, create_client
 
-app = FastAPI(title="Resume Tailor - Phase 2 Multi-Agent")
+app = FastAPI(title="Resume Tailor - Multi-User Engine")
+
+# --- Supabase Configuration ---
+SUPABASE_URL = os.getenv("SUPABASE_URL", "")
+SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
 
 # --- Model & Routing Configuration ---
 GATEKEEPER_MODEL = os.getenv("GATEKEEPER_MODEL", "claude-haiku-5-5")
@@ -57,7 +62,7 @@ def set_cached_result(key: str, payload: dict) -> None:
         RESPONSE_CACHE.popitem(last=False)
 
 
-# --- Layer 2: Anthropic Prompt Caching Helper (Caches Static Master Profile Prefix) ---
+# --- Layer 2: Anthropic Prompt Caching Helper ---
 def build_cached_system_message(role_instructions: str, master_profile: str) -> SystemMessage:
     profile_block: dict = {
         "type": "text",
@@ -68,10 +73,7 @@ def build_cached_system_message(role_instructions: str, master_profile: str) -> 
 
     return SystemMessage(
         content=[
-            {
-                "type": "text",
-                "text": role_instructions,
-            },
+            {"type": "text", "text": role_instructions},
             profile_block,
         ]
     )
@@ -91,6 +93,33 @@ def extract_text(content) -> str:
     return str(content)
 
 
+# --- Auth Dependency: Verify Supabase JWT & Return User-Scoped DB Client ---
+def get_authenticated_user(authorization: Optional[str] = Header(None)) -> tuple[str, Client]:
+    if not SUPABASE_URL or not SUPABASE_ANON_KEY:
+        raise HTTPException(
+            status_code=500,
+            detail="SUPABASE_URL and SUPABASE_ANON_KEY are not configured on the server.",
+        )
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Please log in first (missing Authorization header).")
+
+    jwt_token = authorization.split(" ", 1)[1].strip()
+    user_client = create_client(
+        SUPABASE_URL,
+        SUPABASE_ANON_KEY,
+        options=ClientOptions(headers={"Authorization": f"Bearer {jwt_token}"}),
+    )
+    try:
+        user_resp = user_client.auth.get_user(jwt_token)
+        if not user_resp or not user_resp.user:
+            raise HTTPException(status_code=401, detail="Invalid or expired login session.")
+        return user_resp.user.id, user_client
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
+
+
 # --- 1. Graph State & Pydantic Schemas ---
 class ResumeState(TypedDict):
     master_profile: str
@@ -107,33 +136,18 @@ class ResumeState(TypedDict):
 
 
 class FitAssessment(BaseModel):
-    fit_score: int = Field(
-        ...,
-        ge=1,
-        le=100,
-        description="Baseline role compatibility score from 1 to 100 before tailoring.",
-    )
-    is_fit: bool = Field(
-        ...,
-        description="True if the candidate has realistic core domain, functional, or technical overlap; False if fundamentally mismatched.",
-    )
-    reason: str = Field(
-        ...,
-        description="Clear 2-3 sentence explanation to the candidate explaining the alignment or why this role is not a realistic fit.",
-    )
+    fit_score: int = Field(..., ge=1, le=100)
+    is_fit: bool = Field(...)
+    reason: str = Field(...)
 
 
 class ReviewFeedback(BaseModel):
-    score: int = Field(
-        ...,
-        ge=1,
-        le=100,
-        description="Exact quality and JD alignment score from 1 to 100.",
-    )
-    critique: str = Field(
-        ...,
-        description="Specific, actionable feedback to improve keyword fit, impact, or strict factual grounding.",
-    )
+    score: int = Field(..., ge=1, le=100)
+    critique: str = Field(...)
+
+
+class ProfileUpdate(BaseModel):
+    master_profile: str
 
 
 # --- 2. System Prompts & Structured Chains ---
@@ -256,15 +270,42 @@ resume_graph = workflow.compile()
 async def health():
     return {
         "status": "ok",
-        "phase": 2,
+        "supabase_configured": bool(SUPABASE_URL and SUPABASE_ANON_KEY),
         "gatekeeper_model": GATEKEEPER_MODEL,
         "writer_model": WRITER_MODEL,
         "reviewer_model": REVIEWER_MODEL,
-        "target_score": 90,
-        "max_revisions": MAX_REVISIONS,
         "anthropic_prompt_caching": USE_ANTHROPIC_CACHE,
         "response_cache_entries": len(RESPONSE_CACHE),
     }
+
+
+@app.get("/config")
+async def public_config():
+    return {
+        "supabase_url": SUPABASE_URL,
+        "supabase_anon_key": SUPABASE_ANON_KEY,
+    }
+
+
+@app.get("/me/profile")
+async def get_my_profile(auth=Depends(get_authenticated_user)):
+    user_id, db = auth
+    resp = db.table("user_profiles").select("master_profile, updated_at").eq("user_id", user_id).execute()
+    if resp.data and len(resp.data) > 0:
+        return {
+            "master_profile": resp.data[0]["master_profile"],
+            "updated_at": resp.data[0]["updated_at"],
+        }
+    return {"master_profile": "", "updated_at": None}
+
+
+@app.post("/me/profile")
+async def save_my_profile(payload: ProfileUpdate, auth=Depends(get_authenticated_user)):
+    user_id, db = auth
+    db.table("user_profiles").upsert(
+        {"user_id": user_id, "master_profile": payload.master_profile}
+    ).execute()
+    return {"status": "saved"}
 
 
 @app.post("/tailor-resume")
@@ -273,21 +314,34 @@ async def tailor_resume(
     master_profile_text: Optional[str] = Form(None),
     job_description_file: Optional[UploadFile] = File(None),
     job_description_text: Optional[str] = Form(None),
+    auth=Depends(get_authenticated_user),
 ):
+    user_id, db = auth
     try:
         profile = (
             (await master_profile_file.read()).decode("utf-8", errors="replace")
             if master_profile_file and master_profile_file.filename
             else (master_profile_text or "")
         )
+        # Fallback to saved Supabase Master Profile if none was sent in the form
+        if not profile.strip():
+            resp = db.table("user_profiles").select("master_profile").eq("user_id", user_id).execute()
+            if resp.data and len(resp.data) > 0:
+                profile = resp.data[0]["master_profile"]
+
         jd = (
             (await job_description_file.read()).decode("utf-8", errors="replace")
             if job_description_file and job_description_file.filename
             else (job_description_text or "")
         )
 
-        if not profile.strip() or not jd.strip():
-            raise HTTPException(status_code=400, detail="Both Master Profile and Job Description are required.")
+        if not profile.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="No Master Profile found. Please paste or upload your Master Experience and click 'Save Master Profile'.",
+            )
+        if not jd.strip():
+            raise HTTPException(status_code=400, detail="Job Description is required.")
 
         cache_key = make_cache_key(profile, jd)
         cached = get_cached_result(cache_key)

@@ -6,4 +6,5 @@ langchain-anthropic
 langchain-core
 pydantic
 langgraph
+supabase
 
