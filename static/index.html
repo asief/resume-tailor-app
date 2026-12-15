@@ -279,7 +279,7 @@
   <!-- AUTH SCREEN -->
   <div id="authSection" class="auth-box" style="display:none;">
     <h2>Resume Tailor</h2>
-    <p class="subtitle" style="margin-bottom:16px;">Sign in or register to store and use your Master Experience profile.</p>
+    <p class="subtitle" style="margin-bottom:16px;">Sign in with an approved account, or register to request admin approval.</p>
     <label for="emailInput">Email</label>
     <input type="email" id="emailInput" placeholder="you@example.com" />
     <label for="passwordInput">Password</label>
@@ -430,6 +430,8 @@
     }
 
     async function handleSessionChange(session) {
+      const isSameSession =
+        currentSession && session && currentSession.access_token === session.access_token;
       currentSession = session;
       document.getElementById("resetSection").style.display = "none";
 
@@ -442,7 +444,10 @@
       document.getElementById("authSection").style.display = "none";
       document.getElementById("appSection").style.display = "block";
       document.getElementById("userEmailLabel").textContent = session.user.email;
-      await loadUserProfile();
+
+      if (!isSameSession) {
+        await loadUserProfile();
+      }
     }
 
     async function handleLogin() {
@@ -465,18 +470,31 @@
       const email = document.getElementById("emailInput").value.trim();
       const password = document.getElementById("passwordInput").value;
       const msg = document.getElementById("authMsg");
-      msg.style.color = "#1e3a8a";
-      msg.textContent = "Creating account...";
 
-      const { data, error } = await sb.auth.signUp({ email, password });
-      if (error) {
+      if (!email || password.length < 6) {
         msg.style.color = "#b91c1c";
-        msg.textContent = error.message;
-      } else if (!data.session) {
+        msg.textContent = "Enter a valid email and a password of at least 6 characters.";
+        return;
+      }
+
+      msg.style.color = "#1e3a8a";
+      msg.textContent = "Submitting access request for admin approval...";
+
+      try {
+        const res = await fetch("/request-access", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Request failed");
+
         msg.style.color = "#059669";
-        msg.textContent = "Account created! Please check your email to confirm, then log in.";
-      } else {
-        msg.textContent = "";
+        msg.textContent =
+          "Registration request sent! Once approved by the admin, you will receive an email with your login link.";
+      } catch (err) {
+        msg.style.color = "#b91c1c";
+        msg.textContent = err.message;
       }
     }
 
