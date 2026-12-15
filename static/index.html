@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Resume Tailor - Multi-User</title>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2](https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2)"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/marked/marked.min.js](https://cdn.jsdelivr.net/npm/marked/marked.min.js)"></script>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -58,7 +59,19 @@
       gap: 10px;
     }
     .auth-actions button { flex: 1; }
-    #authMsg {
+    .forgot-row {
+      margin-top: 12px;
+      text-align: right;
+    }
+    .forgot-row a {
+      font-size: 13px;
+      color: #2563eb;
+      text-decoration: none;
+    }
+    .forgot-row a:hover {
+      text-decoration: underline;
+    }
+    #authMsg, #resetMsg {
       margin-top: 12px;
       font-size: 13px;
       font-weight: 600;
@@ -113,6 +126,7 @@
       display: flex;
       gap: 10px;
       align-items: center;
+      flex-wrap: wrap;
     }
     button {
       padding: 10px 16px;
@@ -124,6 +138,8 @@
     }
     .primary-btn { background: #2563eb; color: #ffffff; }
     .primary-btn:disabled { background: #94a3b8; cursor: not-allowed; }
+    .pdf-btn { background: #dc2626; color: #ffffff; }
+    .pdf-btn:disabled { background: #fca5a5; cursor: not-allowed; }
     .save-btn {
       background: #059669;
       color: #ffffff;
@@ -151,15 +167,44 @@
       min-height: 20px;
     }
     #output {
-      white-space: pre-wrap;
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 10px;
-      padding: 16px;
-      min-height: 220px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      padding: 28px 34px;
+      min-height: 240px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: #1e293b;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+    }
+    #output h1 {
+      font-size: 22px;
+      color: #0f172a;
+      margin: 0 0 4px 0;
+    }
+    #output h2 {
       font-size: 13px;
-      line-height: 1.5;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #1e3a8a;
+      border-bottom: 1px solid #bfdbfe;
+      padding-bottom: 4px;
+      margin: 18px 0 8px 0;
+    }
+    #output h3 {
+      font-size: 15px;
+      color: #0f172a;
+      margin: 12px 0 2px 0;
+    }
+    #output ul {
+      margin: 6px 0 10px 0;
+      padding-left: 20px;
+    }
+    #output li {
+      margin-bottom: 5px;
+    }
+    #output p {
+      margin: 4px 0 8px 0;
     }
   </style>
 </head>
@@ -177,7 +222,22 @@
       <button type="button" class="primary-btn" onclick="handleLogin()">Log In</button>
       <button type="button" class="secondary-btn" onclick="handleSignUp()">Register</button>
     </div>
+    <div class="forgot-row">
+      <a href="#" onclick="handleForgotPassword(); return false;">Forgot Password?</a>
+    </div>
     <div id="authMsg"></div>
+  </div>
+
+  <!-- SET NEW PASSWORD SCREEN (Shown after clicking email reset link) -->
+  <div id="resetSection" class="auth-box" style="display:none;">
+    <h2>Set New Password</h2>
+    <p class="subtitle" style="margin-bottom:16px;">Enter a new password for your account.</p>
+    <label for="newPasswordInput">New Password</label>
+    <input type="password" id="newPasswordInput" placeholder="Minimum 6 characters" />
+    <button type="button" class="primary-btn" style="width:100%;" onclick="handleUpdatePassword()">
+      Update Password
+    </button>
+    <div id="resetMsg"></div>
   </div>
 
   <!-- MAIN APP SCREEN -->
@@ -223,16 +283,19 @@
 
     <div class="actions">
       <button id="runBtn" class="primary-btn" onclick="runTailor()">Tailor Resume</button>
-      <button type="button" class="secondary-btn" onclick="copyOutput()">Copy Output</button>
+      <button id="pdfBtn" type="button" class="pdf-btn" onclick="downloadPdf()" disabled>Download PDF</button>
+      <button type="button" class="secondary-btn" onclick="copyOutput()">Copy Markdown</button>
     </div>
 
     <div id="meta"></div>
-    <div id="output">Your tailored resume will appear here...</div>
+    <div id="output">Your formatted tailored resume will appear here...</div>
   </div>
 
   <script>
     let sb = null;
     let currentSession = null;
+    let latestResumeMarkdown = "";
+    let isRecoveringPassword = false;
 
     async function initApp() {
       const cfgRes = await fetch("/config");
@@ -246,16 +309,29 @@
 
       sb = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
 
-      const { data: { session } } = await sb.auth.getSession();
-      handleSessionChange(session);
-
-      sb.auth.onAuthStateChange((_event, session) => {
-        handleSessionChange(session);
+      sb.auth.onAuthStateChange((event, session) => {
+        if (event === "PASSWORD_RECOVERY") {
+          isRecoveringPassword = true;
+          document.getElementById("authSection").style.display = "none";
+          document.getElementById("appSection").style.display = "none";
+          document.getElementById("resetSection").style.display = "block";
+          return;
+        }
+        if (!isRecoveringPassword) {
+          handleSessionChange(session);
+        }
       });
+
+      const { data: { session } } = await sb.auth.getSession();
+      if (!isRecoveringPassword) {
+        handleSessionChange(session);
+      }
     }
 
     async function handleSessionChange(session) {
       currentSession = session;
+      document.getElementById("resetSection").style.display = "none";
+
       if (!session) {
         document.getElementById("authSection").style.display = "block";
         document.getElementById("appSection").style.display = "none";
@@ -303,17 +379,71 @@
       }
     }
 
+    async function handleForgotPassword() {
+      const email = document.getElementById("emailInput").value.trim();
+      const msg = document.getElementById("authMsg");
+      if (!email) {
+        msg.style.color = "#b91c1c";
+        msg.textContent = "Please enter your email address above first, then click Forgot Password.";
+        return;
+      }
+
+      msg.style.color = "#1e3a8a";
+      msg.textContent = "Sending password reset link...";
+
+      const { error } = await sb.auth.resetPasswordForEmail(email, {
+        redirectTo: window.location.origin,
+      });
+
+      if (error) {
+        msg.style.color = "#b91c1c";
+        msg.textContent = error.message;
+      } else {
+        msg.style.color = "#059669";
+        msg.textContent = "Reset link sent! Check your email inbox (and spam folder).";
+      }
+    }
+
+    async function handleUpdatePassword() {
+      const newPassword = document.getElementById("newPasswordInput").value;
+      const msg = document.getElementById("resetMsg");
+      if (newPassword.length < 6) {
+        msg.style.color = "#b91c1c";
+        msg.textContent = "Password must be at least 6 characters.";
+        return;
+      }
+
+      msg.style.color = "#1e3a8a";
+      msg.textContent = "Updating password...";
+
+      const { error } = await sb.auth.updateUser({ password: newPassword });
+      if (error) {
+        msg.style.color = "#b91c1c";
+        msg.textContent = error.message;
+      } else {
+        isRecoveringPassword = false;
+        document.getElementById("newPasswordInput").value = "";
+        msg.textContent = "";
+        const { data: { session } } = await sb.auth.getSession();
+        handleSessionChange(session);
+      }
+    }
+
     async function handleLogout() {
+      isRecoveringPassword = false;
       await sb.auth.signOut();
+      latestResumeMarkdown = "";
+      document.getElementById("pdfBtn").disabled = true;
       document.getElementById("profileText").value = "";
       document.getElementById("jdText").value = "";
-      document.getElementById("output").textContent = "Your tailored resume will appear here...";
+      document.getElementById("output").textContent = "Your formatted tailored resume will appear here...";
       document.getElementById("meta").textContent = "";
     }
 
     async function loadUserProfile() {
       const status = document.getElementById("profileStatus");
       const banner = document.getElementById("onboardingBanner");
+      status.style.color = "#059669";
       status.textContent = "Loading your saved Master Experience...";
 
       try {
@@ -395,11 +525,18 @@
       }
 
       const btn = document.getElementById("runBtn");
+      const pdfBtn = document.getElementById("pdfBtn");
       const out = document.getElementById("output");
       const meta = document.getElementById("meta");
+
       btn.disabled = true;
-      out.textContent = "Running Gatekeeper, Writer & Reviewer agents... please wait.";
-      meta.textContent = "";
+      pdfBtn.disabled = true;
+      latestResumeMarkdown = "";
+      let streamingDraft = "";
+
+      meta.style.color = "#1e3a8a";
+      meta.textContent = "Connecting to agents...";
+      out.textContent = "Waiting for Gatekeeper evaluation...";
 
       const formData = new FormData();
       if (profileFile) formData.append("master_profile_file", profileFile);
@@ -408,43 +545,119 @@
       if (jdText) formData.append("job_description_text", jdText);
 
       try {
-        const res = await fetch("/tailor-resume", {
+        const res = await fetch("/tailor-resume-stream", {
           method: "POST",
           headers: { Authorization: `Bearer ${currentSession.access_token}` },
           body: formData,
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
 
-        const cacheTag = data.cached ? " | ⚡ Cached (0 tokens)" : "";
-
-        if (data.is_fit === false) {
-          meta.style.color = "#b91c1c";
-          meta.textContent = `Not Recommended — Baseline Role Fit: ${data.fit_score}/100${cacheTag}`;
-          out.textContent =
-            "⚠️ ROLE MISMATCH WARNING\n\n" +
-            data.fit_reason +
-            "\n\nTailoring was skipped because rewriting your resume cannot bridge these core requirements.";
-          return;
+        if (!res.ok) {
+          const errData = await res.json();
+          throw new Error(errData.detail || JSON.stringify(errData));
         }
 
-        meta.style.color = "#15803d";
-        if (data.score !== undefined && data.score !== null) {
-          meta.textContent = `Role Fit: ${data.fit_score}/100 | Reviewer Score: ${data.score}/100 | Revisions: ${data.revisions ?? 0}${cacheTag}`;
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split("\n\n");
+          buffer = events.pop();
+
+          for (const rawEvent of events) {
+            if (!rawEvent.startsWith("data: ")) continue;
+            const msg = JSON.parse(rawEvent.slice(6));
+
+            if (msg.type === "status") {
+              meta.style.color = "#1e3a8a";
+              meta.textContent = msg.message;
+              if (msg.reset_draft) {
+                streamingDraft = "";
+              }
+            } else if (msg.type === "token") {
+              streamingDraft += msg.text;
+              out.innerHTML = marked.parse(streamingDraft);
+            } else if (msg.type === "error") {
+              throw new Error(msg.message);
+            } else if (msg.type === "done") {
+              const data = msg.data;
+              const cacheTag = data.cached ? " | ⚡ Cached (0 tokens)" : "";
+
+              if (data.is_fit === false) {
+                meta.style.color = "#b91c1c";
+                meta.textContent = `Not Recommended — Baseline Role Fit: ${data.fit_score}/100${cacheTag}`;
+                out.innerHTML =
+                  `<p><strong>⚠️ ROLE MISMATCH WARNING</strong></p>` +
+                  `<p>${data.fit_reason}</p>` +
+                  `<p><em>Tailoring was skipped because rewriting your resume cannot bridge these core requirements.</em></p>`;
+                return;
+              }
+
+              meta.style.color = "#15803d";
+              meta.textContent = `Role Fit: ${data.fit_score}/100 | Reviewer Score: ${data.score}/100 | Revisions: ${data.revisions ?? 0}${cacheTag}`;
+              latestResumeMarkdown = data.tailored_resume || "";
+              out.innerHTML = marked.parse(latestResumeMarkdown);
+              pdfBtn.disabled = !latestResumeMarkdown.trim();
+            }
+          }
         }
-        out.textContent = data.tailored_resume;
       } catch (err) {
         meta.style.color = "#b91c1c";
+        meta.textContent = "Stream interrupted";
         out.textContent = "Error: " + err.message;
       } finally {
         btn.disabled = false;
       }
     }
 
+    async function downloadPdf() {
+      if (!latestResumeMarkdown.trim()) return;
+      const pdfBtn = document.getElementById("pdfBtn");
+      pdfBtn.disabled = true;
+      pdfBtn.textContent = "Generating PDF...";
+
+      try {
+        const res = await fetch("/download-pdf", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${currentSession.access_token}`,
+          },
+          body: JSON.stringify({
+            resume_markdown: latestResumeMarkdown,
+            filename: "Tailored_Resume.pdf",
+          }),
+        });
+        if (!res.ok) {
+          const errData = await res.json();
+          throw new Error(errData.detail || "PDF generation failed");
+        }
+
+        const blob = await res.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "Tailored_Resume.pdf";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      } catch (err) {
+        alert("PDF Error: " + err.message);
+      } finally {
+        pdfBtn.disabled = false;
+        pdfBtn.textContent = "Download PDF";
+      }
+    }
+
     function copyOutput() {
-      const text = document.getElementById("output").textContent;
+      const text = latestResumeMarkdown || document.getElementById("output").innerText;
       navigator.clipboard.writeText(text);
-      alert("Copied to clipboard!");
+      alert("Copied Markdown to clipboard!");
     }
 
     window.addEventListener("DOMContentLoaded", initApp);
