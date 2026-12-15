@@ -3,14 +3,11 @@ import io
 import json
 import os
 import re
-import secrets
-import smtplib
-from email.message import EmailMessage
 from typing import Any, Optional, TypedDict
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -26,13 +23,7 @@ load_dotenv()
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-
-ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "asief1991@gmail.com").strip()
-SMTP_USER = os.getenv("SMTP_USER", "").strip()
-SMTP_APP_PASSWORD = os.getenv("SMTP_APP_PASSWORD", "").strip()
-APP_BASE_URL = os.getenv("APP_BASE_URL", "https://resume-tailor-app-5wsk.onrender.com").strip().rstrip("/")
 
 MAX_REVISIONS = 2
 PASS_SCORE_THRESHOLD = 85
@@ -55,11 +46,6 @@ class ProfileUpdate(BaseModel):
 class PdfRequest(BaseModel):
     resume_markdown: str
     filename: str = "Tailored_Resume.pdf"
-
-
-class AccessRequestPayload(BaseModel):
-    email: str
-    password: str
 
 
 class GatekeeperOutput(BaseModel):
@@ -91,7 +77,7 @@ class ResumeState(TypedDict):
 
 
 # ---------------------------------------------------------------------------
-# Helpers: Caching, Email Notifications, Text Extraction & PDF Rendering
+# Helpers: Caching, Text Extraction & Template-Matched PDF Rendering
 # ---------------------------------------------------------------------------
 def make_cache_key(profile: str, jd: str) -> str:
     normalized = f"{profile.strip()}|||{jd.strip()}"
@@ -107,27 +93,6 @@ def set_cached_result(cache_key: str, payload: dict[str, Any]) -> None:
         oldest_key = next(iter(RESULT_CACHE))
         RESULT_CACHE.pop(oldest_key, None)
     RESULT_CACHE[cache_key] = payload
-
-
-def get_admin_supabase() -> Client:
-    if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY:
-        raise HTTPException(status_code=500, detail="Server missing SUPABASE_SERVICE_ROLE_KEY.")
-    return create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
-
-
-def send_email_notification(to_email: str, subject: str, html_body: str) -> None:
-    if not SMTP_USER or not SMTP_APP_PASSWORD:
-        raise HTTPException(status_code=500, detail="Server missing SMTP_USER or SMTP_APP_PASSWORD.")
-    msg = EmailMessage()
-    msg["From"] = f"Resume Tailor <{SMTP_USER}>"
-    msg["To"] = to_email
-    msg["Subject"] = subject
-    msg.set_content("Please view this email in an HTML-compatible email client.")
-    msg.add_alternative(html_body, subtype="html")
-
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
-        smtp.login(SMTP_USER, SMTP_APP_PASSWORD)
-        smtp.send_message(msg)
 
 
 def extract_text(content: Any) -> str:
@@ -534,7 +499,7 @@ resume_graph = workflow.compile()
 
 
 # ---------------------------------------------------------------------------
-# FastAPI Routes: Static, Config & Admin Approval Gate
+# FastAPI Routes
 # ---------------------------------------------------------------------------
 @app.get("/")
 async def serve_index():
@@ -554,104 +519,6 @@ async def public_config():
     }
 
 
-@app.post("/request-access")
-async def request_access(payload: AccessRequestPayload):
-    email = payload.email.strip().lower()
-    password = payload.password
-    if not email or "@" not in email:
-        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-    if len(password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters.")
-
-    admin_db = get_admin_supabase()
-
-    existing = admin_db.table("access_requests").select("status").eq("email", email).execute()
-    if existing.data and existing.data[0].get("status") == "approved":
-        raise HTTPException(status_code=400, detail="This email is already approved. Please click Log In.")
-
-    token = secrets.token_urlsafe(32)
-    admin_db.table("access_requests").upsert(
-        {
-            "email": email,
-            "password_hash_or_temp": password,
-            "approval_token": token,
-            "status": "pending",
-        },
-        on_conflict="email",
-    ).execute()
-
-    approve_url = f"{APP_BASE_URL}/approve-access?token={token}"
-    html = f"""
-    <div style="font-family:sans-serif;max-width:520px;padding:18px;border:1px solid #e2e8f0;border-radius:10px;">
-      <h2 style="margin-top:0;color:#0f172a;">New Resume Tailor Access Request</h2>
-      <p><strong>Applicant Email:</strong> {email}</p>
-      <p>Click the button below to approve this user and activate their login account:</p>
-      <p style="margin:22px 0;">
-        <a href="{approve_url}" style="background:#059669;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:6px;font-weight:bold;">
-          Approve {email}
-        </a>
-      </p>
-      <p style="font-size:12px;color:#64748b;word-break:break-all;">Or open: {approve_url}</p>
-    </div>
-    """
-    send_email_notification(ADMIN_EMAIL, f"[Resume Tailor] Access Request: {email}", html)
-    return {"status": "pending", "message": "Request sent for admin approval."}
-
-
-@app.get("/approve-access", response_class=HTMLResponse)
-async def approve_access(token: str):
-    if not token:
-        return HTMLResponse("<h3>Invalid approval link.</h3>", status_code=400)
-
-    admin_db = get_admin_supabase()
-    resp = admin_db.table("access_requests").select("*").eq("approval_token", token).execute()
-    if not resp.data:
-        return HTMLResponse("<h3>Approval link is invalid or already used.</h3>", status_code=404)
-
-    record = resp.data[0]
-    email = record["email"]
-    password = record["password_hash_or_temp"]
-
-    if record["status"] == "approved":
-        return HTMLResponse(f"<h3>{email} has already been approved.</h3>")
-
-    admin_db.auth.admin.create_user(
-        {
-            "email": email,
-            "password": password,
-            "email_confirm": True,
-        }
-    )
-
-    admin_db.table("access_requests").update(
-        {"status": "approved", "password_hash_or_temp": "[CLEARED]"}
-    ).eq("id", record["id"]).execute()
-
-    user_html = f"""
-    <div style="font-family:sans-serif;max-width:520px;padding:18px;border:1px solid #e2e8f0;border-radius:10px;">
-      <h2 style="margin-top:0;color:#0f172a;">Your Resume Tailor Access is Approved</h2>
-      <p>Hi,</p>
-      <p>Your registration for <strong>{email}</strong> has been approved. You can now sign in using the password you chose during registration:</p>
-      <p style="margin:22px 0;">
-        <a href="{APP_BASE_URL}" style="background:#2563eb;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:6px;font-weight:bold;">
-          Open Resume Tailor &amp; Log In
-        </a>
-      </p>
-    </div>
-    """
-    send_email_notification(email, "Your Resume Tailor Account is Approved", user_html)
-
-    return HTMLResponse(
-        f"<div style='font-family:sans-serif;max-width:480px;margin:60px auto;padding:24px;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:10px;'>"
-        f"<h2 style='color:#15803d;margin-top:0;'>Approved!</h2>"
-        f"<p>Created account for <strong>{email}</strong> and sent them their login email.</p>"
-        f"</div>"
-    )
-
-
-# ---------------------------------------------------------------------------
-# FastAPI Routes: Authenticated Profile, Resume Tailoring & PDF Download
-# ---------------------------------------------------------------------------
 @app.get("/me/profile")
 async def get_my_profile(auth=Depends(get_authenticated_user)):
     user_id, db = auth

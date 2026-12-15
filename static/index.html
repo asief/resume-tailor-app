@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Resume Tailor - Multi-User</title>
+  <title>Resume Tailor</title>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js"></script>
@@ -55,11 +55,6 @@
       box-sizing: border-box;
       font-size: 14px;
     }
-    .auth-actions {
-      display: flex;
-      gap: 10px;
-    }
-    .auth-actions button { flex: 1; }
     .forgot-row {
       margin-top: 12px;
       text-align: right;
@@ -279,15 +274,12 @@
   <!-- AUTH SCREEN -->
   <div id="authSection" class="auth-box" style="display:none;">
     <h2>Resume Tailor</h2>
-    <p class="subtitle" style="margin-bottom:16px;">Sign in with an approved account, or register to request admin approval.</p>
+    <p class="subtitle" style="margin-bottom:16px;">Sign in with an approved account to access your Master Experience profile.</p>
     <label for="emailInput">Email</label>
     <input type="email" id="emailInput" placeholder="you@example.com" />
     <label for="passwordInput">Password</label>
-    <input type="password" id="passwordInput" placeholder="Minimum 6 characters" />
-    <div class="auth-actions">
-      <button type="button" class="primary-btn" onclick="handleLogin()">Log In</button>
-      <button type="button" class="secondary-btn" onclick="handleSignUp()">Register</button>
-    </div>
+    <input type="password" id="passwordInput" placeholder="Enter your password" />
+    <button type="button" class="primary-btn" style="width:100%;" onclick="handleLogin()">Log In</button>
     <div class="forgot-row">
       <a href="#" onclick="handleForgotPassword(); return false;">Forgot Password?</a>
     </div>
@@ -463,38 +455,6 @@
         msg.textContent = error.message;
       } else {
         msg.textContent = "";
-      }
-    }
-
-    async function handleSignUp() {
-      const email = document.getElementById("emailInput").value.trim();
-      const password = document.getElementById("passwordInput").value;
-      const msg = document.getElementById("authMsg");
-
-      if (!email || password.length < 6) {
-        msg.style.color = "#b91c1c";
-        msg.textContent = "Enter a valid email and a password of at least 6 characters.";
-        return;
-      }
-
-      msg.style.color = "#1e3a8a";
-      msg.textContent = "Submitting access request for admin approval...";
-
-      try {
-        const res = await fetch("/request-access", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email, password }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Request failed");
-
-        msg.style.color = "#059669";
-        msg.textContent =
-          "Registration request sent! Once approved by the admin, you will receive an email with your login link.";
-      } catch (err) {
-        msg.style.color = "#b91c1c";
-        msg.textContent = err.message;
       }
     }
 
