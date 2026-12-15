@@ -284,14 +284,14 @@ gatekeeper_llm = ChatAnthropic(
 ).with_structured_output(GatekeeperOutput)
 
 writer_llm = ChatAnthropic(
-    model="claude-sonnet-4-20250514",
+    model="claude-sonnet-4-6",
     temperature=0.2,
     max_tokens=3200,
     streaming=True,
 )
 
 reviewer_llm = ChatAnthropic(
-    model="claude-sonnet-4-20250514",
+    model="claude-opus-4-6",
     temperature=0,
     max_tokens=1024,
 ).with_structured_output(ReviewerOutput)
