@@ -25,8 +25,9 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 
-MAX_REVISIONS = 4
-PASS_SCORE_THRESHOLD = 85
+FIT_SCORE_THRESHOLD = 50
+PASS_SCORE_THRESHOLD = 90
+MAX_REVISIONS = 3  # 1 initial draft + up to 3 revisions = max 4 total Writer passes
 
 app = FastAPI(title="Resume Tailor Multi-Agent Engine")
 
@@ -55,10 +56,27 @@ class GatekeeperOutput(BaseModel):
 
 
 class ReviewerOutput(BaseModel):
-    score: int = Field(description="Overall ATS, template compliance, and factual grounding score from 0 to 100.")
+    keyword_alignment_score: int = Field(
+        description="0-40: Coverage of high-priority JD skills/keywords present in Master Profile."
+    )
+    grounding_compliance_score: int = Field(
+        description="0-35: Strict factual accuracy and adherence to Master Profile rules (0 if any hallucination)."
+    )
+    template_ats_score: int = Field(
+        description="0-25: Exact Markdown structure, MM/YYYY dates, and clean ATS formatting."
+    )
+    score: int = Field(description="Exact sum of the three sub-scores (0 to 100).")
+    missing_keywords: list[str] = Field(
+        default_factory=list,
+        description="Exact high-priority JD keywords present in Master Profile but missing from the draft.",
+    )
+    violations: list[str] = Field(
+        default_factory=list,
+        description="Any hallucinated facts, broken Master Profile constraints, or template formatting errors.",
+    )
     critique: str = Field(
         default="Improve alignment with high-priority job description keywords and ensure strict template compliance.",
-        description="Actionable feedback to improve keyword alignment, template structure, or grounding.",
+        description="Targeted, line-by-line edit instructions to fix missing_keywords and violations.",
     )
 
 
@@ -77,7 +95,7 @@ class ResumeState(TypedDict):
 
 
 # ---------------------------------------------------------------------------
-# Helpers: Caching, Text Extraction & Template-Matched PDF Rendering
+# Helpers: Caching, File Extraction & Template-Matched PDF Rendering
 # ---------------------------------------------------------------------------
 def make_cache_key(profile: str, jd: str) -> str:
     normalized = f"{profile.strip()}|||{jd.strip()}"
@@ -107,6 +125,48 @@ def extract_text(content: Any) -> str:
                 parts.append(block)
         return "".join(parts)
     return str(content or "")
+
+
+async def extract_upload_text(upload: Optional[UploadFile]) -> str:
+    """Safely extracts plain text from .txt, .md, .pdf, or .docx uploads."""
+    if not upload or not upload.filename:
+        return ""
+
+    raw_bytes = await upload.read()
+    if not raw_bytes:
+        return ""
+
+    filename_lower = upload.filename.lower()
+
+    if filename_lower.endswith(".pdf"):
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            return "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+        except ImportError:
+            raise HTTPException(
+                status_code=400,
+                detail="PDF upload requires 'pypdf' installed on the server, or paste plain text/Markdown.",
+            )
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to read PDF file: {str(e)}")
+
+    if filename_lower.endswith(".docx"):
+        try:
+            import docx
+
+            doc = docx.Document(io.BytesIO(raw_bytes))
+            return "\n".join(p.text for p in doc.paragraphs if p.text.strip()).strip()
+        except ImportError:
+            raise HTTPException(
+                status_code=400,
+                detail="DOCX upload requires 'python-docx' installed on the server, or paste plain text/Markdown.",
+            )
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to read DOCX file: {str(e)}")
+
+    return raw_bytes.decode("utf-8", errors="replace").strip()
 
 
 def markdown_to_pdf_bytes(md_text: str) -> bytes:
@@ -254,7 +314,7 @@ def markdown_to_pdf_bytes(md_text: str) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Supabase JWT Verification Dependency
+# Supabase JWT Verification & Shared Input Resolution
 # ---------------------------------------------------------------------------
 def get_authenticated_user(authorization: Optional[str] = Header(None)) -> tuple[str, Client]:
     if not SUPABASE_URL or not SUPABASE_ANON_KEY:
@@ -282,8 +342,35 @@ def get_authenticated_user(authorization: Optional[str] = Header(None)) -> tuple
         raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
 
 
+async def resolve_inputs(
+    user_id: str,
+    db: Client,
+    master_profile_file: Optional[UploadFile],
+    master_profile_text: Optional[str],
+    job_description_file: Optional[UploadFile],
+    job_description_text: Optional[str],
+) -> tuple[str, str]:
+    profile = await extract_upload_text(master_profile_file) or (master_profile_text or "").strip()
+    if not profile:
+        resp = db.table("user_profiles").select("master_profile").eq("user_id", user_id).execute()
+        if resp.data and len(resp.data) > 0:
+            profile = (resp.data[0].get("master_profile") or "").strip()
+
+    jd = await extract_upload_text(job_description_file) or (job_description_text or "").strip()
+
+    if not profile:
+        raise HTTPException(
+            status_code=400,
+            detail="No Master Profile found. Please paste or upload your Master Experience and click 'Save Master Profile'.",
+        )
+    if not jd:
+        raise HTTPException(status_code=400, detail="Job Description is required.")
+
+    return profile, jd
+
+
 # ---------------------------------------------------------------------------
-# LangGraph 3-Agent Pipeline (Gatekeeper -> Writer <-> Reviewer)
+# LangGraph 3-Agent Pipeline (Haiku Gatekeeper -> Sonnet Writer <-> Opus Reviewer)
 # ---------------------------------------------------------------------------
 gatekeeper_llm = ChatAnthropic(
     model="claude-haiku-4-5-20251001",
@@ -292,7 +379,7 @@ gatekeeper_llm = ChatAnthropic(
 ).with_structured_output(GatekeeperOutput)
 
 writer_llm = ChatAnthropic(
-    model="claude-opus-4-6",
+    model="claude-sonnet-4-6",
     temperature=0.2,
     max_tokens=3200,
     streaming=False,
@@ -308,7 +395,7 @@ reviewer_llm = ChatAnthropic(
 GATEKEEPER_SYSTEM = (
     "You are an expert technical recruiter and ATS screening gatekeeper. "
     "Compare the candidate's Master Profile against the Job Description. "
-    "Determine whether the candidate has a realistic baseline fit (fit_score >= 55) "
+    f"Determine whether the candidate has a realistic baseline fit (fit_score >= {FIT_SCORE_THRESHOLD}) "
     "without fabricating skills, degrees, or years of experience."
 )
 
@@ -353,35 +440,38 @@ STRICT RULES:
 
 REVIEWER_SYSTEM = (
     "You are a strict ATS, template-compliance, and factual-grounding auditor. "
-    "Compare the Draft Resume against both the Master Profile and the Job Description. "
-    "Verify: (1) Every fact, title, date, metric, and skill is strictly supported by the Master Profile and obeys all constraints in the Master Profile; "
-    "(2) The output strictly follows the required template sections (# NAME, bold headline, contact line, ## Summary, ## Core Competencies with pipe-separated skills and **Tools:** line, ## Experience with ### Role | Company | MM/YYYY - MM/YYYY, ## Certifications, ## Education); "
-    "(3) High-priority JD keywords from the Master Profile are strongly represented. "
-    "Provide a numeric score (0-100) and concise, actionable critique instructions."
+    "Compare the Draft Resume against both the Master Profile and the Job Description using a 100-point rubric:\n"
+    "1. keyword_alignment_score (0-40): Coverage of high-priority JD skills/keywords present in the Master Profile.\n"
+    "2. grounding_compliance_score (0-35): Every fact, title, date, metric, and skill is strictly supported by the Master Profile "
+    "and obeys every explicit constraint in the Master Profile (score 0 if any hallucination or rule violation exists).\n"
+    "3. template_ats_score (0-25): Strict adherence to the required Markdown template (# NAME, bold headline, contact line, "
+    "## Summary, ## Core Competencies with pipe-separated skills and **Tools:** line, ## Experience with ### Role | Company | MM/YYYY - MM/YYYY, "
+    "## Certifications, ## Education).\n"
+    "Set `score` to the exact sum of the three sub-scores. List exact `missing_keywords` and `violations`, and provide concise, "
+    "targeted edit instructions in `critique`."
 )
 
 
+def _static_context_block(profile: str, jd: str) -> dict[str, Any]:
+    """Single combined static prefix block so System + Profile + JD clears Anthropic's min token threshold."""
+    return {
+        "type": "text",
+        "text": f"MASTER PROFILE:\n{profile}\n\nJOB DESCRIPTION:\n{jd}",
+        "cache_control": {"type": "ephemeral"},
+    }
+
+
 async def gatekeeper_node(state: ResumeState) -> dict[str, Any]:
-    cached_context = [
-        {
-            "type": "text",
-            "text": f"MASTER PROFILE:\n{state['master_profile']}",
-            "cache_control": {"type": "ephemeral"},
-        },
-        {
-            "type": "text",
-            "text": f"JOB DESCRIPTION:\n{state['job_description']}",
-            "cache_control": {"type": "ephemeral"},
-        },
-    ]
+    # Runs once per JD — omit cache_control here to avoid paying the 1.25x single-use cache-write surcharge
+    prompt = f"MASTER PROFILE:\n{state['master_profile']}\n\nJOB DESCRIPTION:\n{state['job_description']}"
     result: GatekeeperOutput = await gatekeeper_llm.ainvoke(
         [
             SystemMessage(content=GATEKEEPER_SYSTEM),
-            HumanMessage(content=cached_context),
+            HumanMessage(content=prompt),
         ]
     )
     return {
-        "is_fit": result.is_fit and result.fit_score >= 55,
+        "is_fit": result.is_fit and result.fit_score >= FIT_SCORE_THRESHOLD,
         "fit_score": result.fit_score,
         "fit_reason": result.fit_reason,
     }
@@ -398,24 +488,16 @@ async def writer_node(state: ResumeState) -> dict[str, Any]:
     instruction = (
         "Generate the initial tailored resume in the exact required Markdown template format."
         if not critique
-        else f"Revise the previous draft resume to resolve every point in this Reviewer critique while preserving the exact template structure:\n{critique}\n\nPREVIOUS DRAFT:\n{state['draft_resume']}"
+        else (
+            f"Revise the previous draft resume to resolve every point in this Reviewer critique "
+            f"while preserving the exact template structure:\n{critique}\n\n"
+            f"PREVIOUS DRAFT:\n{state['draft_resume']}"
+        )
     )
 
     human_blocks = [
-        {
-            "type": "text",
-            "text": f"MASTER PROFILE:\n{state['master_profile']}",
-            "cache_control": {"type": "ephemeral"},
-        },
-        {
-            "type": "text",
-            "text": f"JOB DESCRIPTION:\n{state['job_description']}",
-            "cache_control": {"type": "ephemeral"},
-        },
-        {
-            "type": "text",
-            "text": instruction,
-        },
+        _static_context_block(state["master_profile"], state["job_description"]),
+        {"type": "text", "text": instruction},
     ]
 
     response = await writer_llm.ainvoke(
@@ -433,20 +515,8 @@ async def writer_node(state: ResumeState) -> dict[str, Any]:
 
 async def reviewer_node(state: ResumeState) -> dict[str, Any]:
     human_blocks = [
-        {
-            "type": "text",
-            "text": f"MASTER PROFILE:\n{state['master_profile']}",
-            "cache_control": {"type": "ephemeral"},
-        },
-        {
-            "type": "text",
-            "text": f"JOB DESCRIPTION:\n{state['job_description']}",
-            "cache_control": {"type": "ephemeral"},
-        },
-        {
-            "type": "text",
-            "text": f"DRAFT RESUME TO AUDIT:\n{state['draft_resume']}",
-        },
+        _static_context_block(state["master_profile"], state["job_description"]),
+        {"type": "text", "text": f"DRAFT RESUME TO AUDIT:\n{state['draft_resume']}"},
     ]
 
     review: ReviewerOutput = await reviewer_llm.ainvoke(
@@ -456,8 +526,23 @@ async def reviewer_node(state: ResumeState) -> dict[str, Any]:
         ]
     )
 
-    critique_text = (review.critique or "").strip()
-    if not critique_text and review.score < PASS_SCORE_THRESHOLD:
+    computed_score = (
+        review.keyword_alignment_score
+        + review.grounding_compliance_score
+        + review.template_ats_score
+    )
+    final_score = computed_score if 0 <= computed_score <= 100 else review.score
+
+    critique_parts = []
+    if review.violations:
+        critique_parts.append("VIOLATIONS TO FIX:\n- " + "\n- ".join(review.violations))
+    if review.missing_keywords:
+        critique_parts.append("MISSING JD KEYWORDS TO INTEGRATE (IF SUPPORTED):\n- " + "\n- ".join(review.missing_keywords))
+    if review.critique and review.critique.strip():
+        critique_parts.append(f"ACTIONABLE INSTRUCTIONS:\n{review.critique.strip()}")
+
+    critique_text = "\n\n".join(critique_parts).strip()
+    if not critique_text and final_score < PASS_SCORE_THRESHOLD:
         critique_text = (
             "Strengthen alignment with key requirements and terminology from the Job Description "
             "while strictly preserving all facts and template rules from the Master Profile."
@@ -465,12 +550,12 @@ async def reviewer_node(state: ResumeState) -> dict[str, Any]:
 
     best_score = state.get("best_score", 0)
     best_resume = state.get("best_resume", "")
-    if review.score >= best_score or not best_resume:
-        best_score = review.score
+    if final_score >= best_score or not best_resume:
+        best_score = final_score
         best_resume = state["draft_resume"]
 
     return {
-        "score": review.score,
+        "score": final_score,
         "critique": critique_text,
         "best_score": best_score,
         "best_resume": best_resume,
@@ -549,26 +634,14 @@ async def tailor_resume(
     auth=Depends(get_authenticated_user),
 ):
     user_id, db = auth
-    profile = (
-        (await master_profile_file.read()).decode("utf-8", errors="replace")
-        if master_profile_file and master_profile_file.filename
-        else (master_profile_text or "")
+    profile, jd = await resolve_inputs(
+        user_id,
+        db,
+        master_profile_file,
+        master_profile_text,
+        job_description_file,
+        job_description_text,
     )
-    if not profile.strip():
-        resp = db.table("user_profiles").select("master_profile").eq("user_id", user_id).execute()
-        if resp.data and len(resp.data) > 0:
-            profile = resp.data[0]["master_profile"]
-
-    jd = (
-        (await job_description_file.read()).decode("utf-8", errors="replace")
-        if job_description_file and job_description_file.filename
-        else (job_description_text or "")
-    )
-
-    if not profile.strip():
-        raise HTTPException(status_code=400, detail="Master Profile is required.")
-    if not jd.strip():
-        raise HTTPException(status_code=400, detail="Job Description is required.")
 
     cache_key = make_cache_key(profile, jd)
     cached = get_cached_result(cache_key)
@@ -612,29 +685,14 @@ async def tailor_resume_stream(
     auth=Depends(get_authenticated_user),
 ):
     user_id, db = auth
-    profile = (
-        (await master_profile_file.read()).decode("utf-8", errors="replace")
-        if master_profile_file and master_profile_file.filename
-        else (master_profile_text or "")
+    profile, jd = await resolve_inputs(
+        user_id,
+        db,
+        master_profile_file,
+        master_profile_text,
+        job_description_file,
+        job_description_text,
     )
-    if not profile.strip():
-        resp = db.table("user_profiles").select("master_profile").eq("user_id", user_id).execute()
-        if resp.data and len(resp.data) > 0:
-            profile = resp.data[0]["master_profile"]
-
-    jd = (
-        (await job_description_file.read()).decode("utf-8", errors="replace")
-        if job_description_file and job_description_file.filename
-        else (job_description_text or "")
-    )
-
-    if not profile.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="No Master Profile found. Please paste or upload your Master Experience and click 'Save Master Profile'.",
-        )
-    if not jd.strip():
-        raise HTTPException(status_code=400, detail="Job Description is required.")
 
     def sse_event(payload: dict) -> str:
         return f"data: {json.dumps(payload)}\n\n"
@@ -675,15 +733,15 @@ async def tailor_resume_stream(
                     if out.get("is_fit"):
                         yield sse_event({
                             "type": "status",
-                            "message": f"Gatekeeper passed (Fit: {out.get('fit_score')}/100). Handing off to Writer...",
+                            "message": f"Gatekeeper passed (Fit: {out.get('fit_score')}/100). Handing off to Sonnet Writer...",
                         })
 
                 elif kind == "on_chain_start" and name == "writer":
                     writer_pass += 1
                     label = (
-                        "Step 2/3: Writer agent drafting initial resume (Draft 1)..."
+                        "Step 2/3: Sonnet Writer drafting initial resume (Draft 1)..."
                         if writer_pass == 1
-                        else f"Writer agent revising resume based on Reviewer critique (Revision {writer_pass - 1} of {MAX_REVISIONS})..."
+                        else f"Sonnet Writer revising resume based on Opus critique (Revision {writer_pass - 1} of {MAX_REVISIONS})..."
                     )
                     yield sse_event({"type": "status", "message": label})
 
@@ -704,7 +762,7 @@ async def tailor_resume_stream(
                     else:
                         yield sse_event({
                             "type": "status",
-                            "message": f"Reviewer scored {rev_score}/100 (below {PASS_SCORE_THRESHOLD}). Sending back to Writer for revision...",
+                            "message": f"Reviewer scored {rev_score}/100 (below {PASS_SCORE_THRESHOLD}). Sending back to Sonnet for revision...",
                         })
 
                 elif kind == "on_chain_end" and name == "LangGraph":

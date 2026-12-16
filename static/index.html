@@ -324,8 +324,8 @@
             <button type="button" class="clear-btn" onclick="clearField('profileText', 'profileFile')">Clear</button>
           </div>
         </div>
-        <input type="file" id="profileFile" accept=".txt,.md" onchange="loadFileIntoTextarea('profileFile', 'profileText')" />
-        <textarea id="profileText" placeholder="Paste your Master Experience here or upload a .md / .txt file, then click 'Save Master Profile'..."></textarea>
+        <input type="file" id="profileFile" accept=".txt,.md,.pdf,.docx" onchange="loadFileIntoTextarea('profileFile', 'profileText')" />
+        <textarea id="profileText" placeholder="Paste your Master Experience here or upload a .md, .txt, .pdf, or .docx file, then click 'Save Master Profile'..."></textarea>
         <div id="profileStatus"></div>
       </div>
 
@@ -334,8 +334,8 @@
           <label for="jdText">Job Description</label>
           <button type="button" class="clear-btn" onclick="clearField('jdText', 'jdFile')">Clear</button>
         </div>
-        <input type="file" id="jdFile" accept=".txt,.md" onchange="loadFileIntoTextarea('jdFile', 'jdText')" />
-        <textarea id="jdText" placeholder="Paste the target Job Description here or upload a .md / .txt file..."></textarea>
+        <input type="file" id="jdFile" accept=".txt,.md,.pdf,.docx" onchange="loadFileIntoTextarea('jdFile', 'jdText')" />
+        <textarea id="jdText" placeholder="Paste the target Job Description here or upload a .md, .txt, .pdf, or .docx file..."></textarea>
       </div>
     </div>
 
@@ -528,37 +528,7 @@
 
       try {
         const res = await fetch("/me/profile", {
-          headers: { Authorization: `Bearer ${currentSession.access_token}` },
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Failed to load profile");
-
-        document.getElementById("profileText").value = data.master_profile || "";
-        if (!data.master_profile || !data.master_profile.trim()) {
-          banner.style.display = "block";
-          status.textContent = "No Master Experience saved yet.";
-        } else {
-          banner.style.display = "none";
-          status.textContent = "Loaded from your account.";
-        }
-      } catch (err) {
-        status.style.color = "#b91c1c";
-        status.textContent = err.message;
-      }
-    }
-
-    async function saveProfile() {
-      const text = document.getElementById("profileText").value;
-      const status = document.getElementById("profileStatus");
-      status.style.color = "#1e3a8a";
-      status.textContent = "Saving...";
-
-      try {
-        const res = await fetch("/me/profile", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${currentSession.access_token}`,
+          headers: { Authorization: `Bearer ${currentSession.access_token}` }, }); const data = await res.json(); if (!res.ok) throw new Error(data.detail \vert{}\vert{} "Failed to load profile");  document.getElementById("profileText").value = data.master_profile \vert{}\vert{} ""; if (!data.master_profile \vert{}\vert{} !data.master_profile.trim()) { banner.style.display = "block"; status.textContent = "No Master Experience saved yet."; } else { banner.style.display = "none"; status.textContent = "Loaded from your account."; } } catch (err) { status.style.color = "#b91c1c"; status.textContent = err.message; } }  async function saveProfile() { const text = document.getElementById("profileText").value; const status = document.getElementById("profileStatus"); status.style.color = "#1e3a8a"; status.textContent = "Saving...";  try { const res = await fetch("/me/profile", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${currentSession.access_token}`,
           },
           body: JSON.stringify({ master_profile: text }),
         });
@@ -575,18 +545,35 @@
     }
 
     function loadFileIntoTextarea(fileInputId, textareaId) {
-      const file = document.getElementById(fileInputId).files[0];
+      const inputEl = document.getElementById(fileInputId);
+      const textareaEl = document.getElementById(textareaId);
+      const file = inputEl.files[0];
       if (!file) return;
+
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith(".pdf") || lowerName.endsWith(".docx")) {
+        // Leave binary file attached to inputEl so FormData uploads it to backend extraction
+        textareaEl.value = "";
+        textareaEl.placeholder = `Attached file "${file.name}" ready for extraction on Tailor Resume (or clear to paste text)...`;
+        return;
+      }
+
       const reader = new FileReader();
       reader.onload = (e) => {
-        document.getElementById(textareaId).value = e.target.result;
+        textareaEl.value = e.target.result;
+        inputEl.value = ""; // Clears file input so any subsequent textarea edits take priority
       };
       reader.readAsText(file);
     }
 
     function clearField(textareaId, fileInputId) {
-      document.getElementById(textareaId).value = "";
+      const textareaEl = document.getElementById(textareaId);
+      textareaEl.value = "";
       document.getElementById(fileInputId).value = "";
+      textareaEl.placeholder =
+        textareaId === "profileText"
+          ? "Paste your Master Experience here or upload a .md, .txt, .pdf, or .docx file, then click 'Save Master Profile'..."
+          : "Paste the target Job Description here or upload a .md, .txt, .pdf, or .docx file...";
     }
 
     async function runTailor() {
@@ -672,37 +659,7 @@
               }
 
               meta.style.color = "#15803d";
-              meta.textContent = `Role Fit: ${data.fit_score}/100 | Opus Reviewer Score: ${data.score}/100 | Revisions: ${data.revisions ?? 0}${cacheTag}`;
-              const finalMarkdown = data.tailored_resume || "";
-              editor.innerHTML = marked.parse(finalMarkdown);
-              hasGeneratedResume = Boolean(finalMarkdown.trim());
-              pdfBtn.disabled = !hasGeneratedResume;
-            }
-          }
-        }
-      } catch (err) {
-        meta.style.color = "#b91c1c";
-        meta.textContent = "Workflow interrupted";
-        editor.textContent = "Error: " + err.message;
-      } finally {
-        btn.disabled = false;
-      }
-    }
-
-    async function downloadPdf() {
-      const currentMd = getCurrentMarkdownFromEditor();
-      if (!currentMd.trim()) return;
-
-      const pdfBtn = document.getElementById("pdfBtn");
-      pdfBtn.disabled = true;
-      pdfBtn.textContent = "Generating PDF...";
-
-      try {
-        const res = await fetch("/download-pdf", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${currentSession.access_token}`,
+              meta.textContent = `Role Fit: ${data.fit_score}/100 | Opus Reviewer Score: ${data.score}/100 \vert{} Revisions:${data.revisions ?? 0}${cacheTag}`; const finalMarkdown = data.tailored_resume \vert{}\vert{} ""; editor.innerHTML = marked.parse(finalMarkdown); hasGeneratedResume = Boolean(finalMarkdown.trim()); pdfBtn.disabled = !hasGeneratedResume; } } } } catch (err) { meta.style.color = "#b91c1c"; meta.textContent = "Workflow interrupted"; editor.textContent = "Error: " + err.message; } finally { btn.disabled = false; } }  async function downloadPdf() { const currentMd = getCurrentMarkdownFromEditor(); if (!currentMd.trim()) return;  const pdfBtn = document.getElementById("pdfBtn"); pdfBtn.disabled = true; pdfBtn.textContent = "Generating PDF...";  try { const res = await fetch("/download-pdf", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${currentSession.access_token}`,
           },
           body: JSON.stringify({
             resume_markdown: currentMd,
