@@ -7,6 +7,7 @@ from typing import Any, Optional, TypedDict
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_anthropic import ChatAnthropic
@@ -27,9 +28,17 @@ ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 
 FIT_SCORE_THRESHOLD = 50
 PASS_SCORE_THRESHOLD = 90
-MAX_REVISIONS = 1  # 1 initial draft + up to 3 revisions = max 4 total Writer passes
+MAX_REVISIONS = 1  # 1 initial draft + up to 1 revision = max 2 total Writer passes
 
 app = FastAPI(title="RoleFit AI — Multi-Agent Resume Engine")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^chrome-extension://.*$",
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")

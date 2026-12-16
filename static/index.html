@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RoleFit AI — Multi-Agent Resume Optimizer</title>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2](https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2)"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/marked/marked.min.js](https://cdn.jsdelivr.net/npm/marked/marked.min.js)"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js](https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js)"></script>
   <style>
     :root {
       --bg-base: #09090b;
@@ -41,7 +41,6 @@
       min-height: 100vh;
     }
 
-    /* KEYFRAME ANIMATIONS */
     @keyframes fadeSlideUp {
       from {
         opacity: 0;
@@ -64,11 +63,6 @@
       }
     }
 
-    @keyframes shimmerSweep {
-      0% { background-position: -200% 0; }
-      100% { background-position: 200% 0; }
-    }
-
     .animate-in {
       animation: fadeSlideUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
     }
@@ -76,7 +70,6 @@
     .delay-2 { animation-delay: 0.12s; }
     .delay-3 { animation-delay: 0.18s; }
 
-    /* BRAND LOGO & TOPBAR */
     .topbar {
       display: flex;
       justify-content: space-between;
@@ -116,6 +109,7 @@
       letter-spacing: -0.02em;
       background: linear-gradient(90deg, #ffffff 0%, var(--green-primary) 55%, var(--yellow-accent) 100%);
       -webkit-background-clip: text;
+      background-clip: text;
       -webkit-text-fill-color: transparent;
     }
     .subtitle {
@@ -135,7 +129,6 @@
       color: var(--text-secondary);
     }
 
-    /* AUTH & PASSWORD RESET BOXES */
     .auth-box {
       max-width: 430px;
       margin: 70px auto;
@@ -151,6 +144,7 @@
       font-size: 22px;
       background: linear-gradient(90deg, #ffffff, var(--green-primary), var(--yellow-accent));
       -webkit-background-clip: text;
+      background-clip: text;
       -webkit-text-fill-color: transparent;
     }
     .auth-box label {
@@ -193,7 +187,6 @@
       font-weight: 600;
     }
 
-    /* BANNER & GRID CARDS */
     .banner {
       background: var(--yellow-soft);
       border: 1px solid rgba(250, 204, 21, 0.35);
@@ -276,7 +269,6 @@
       box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
     }
 
-    /* BUTTONS */
     .actions {
       margin: 20px 0 14px 0;
       display: flex;
@@ -366,7 +358,6 @@
       min-height: 16px;
     }
 
-    /* LIVE AGENT STATUS BAR */
     #meta {
       display: flex;
       align-items: center;
@@ -387,7 +378,6 @@
       flex-shrink: 0;
     }
 
-    /* OPUS AUDIT & KEYWORD BREAKDOWN PANEL */
     #auditPanel {
       display: none;
       background: var(--bg-surface);
@@ -480,7 +470,6 @@
       color: #fca5a5;
     }
 
-    /* RICH TEXT EDITOR WRAPPER & TOOLBAR (Keep document paper white for accurate PDF preview) */
     .editor-shell {
       background: #ffffff;
       border: 1px solid var(--border-subtle);
@@ -522,7 +511,6 @@
       color: var(--text-secondary);
     }
 
-    /* EXECUTIVE RESUME TEMPLATE STYLING INSIDE RICH TEXT EDITOR */
     #editor {
       padding: 36px 46px;
       min-height: 420px;
