@@ -108,8 +108,9 @@ class ResumeState(TypedDict):
 # Helpers: Caching, History Persistence, Extraction & PDF
 # ---------------------------------------------------------------------------
 def make_cache_key(user_id: str, profile: str, jd: str) -> str:
-    norm_profile = re.sub(r"\s+", " ", profile.strip())
-    norm_jd = re.sub(r"\s+", " ", jd.strip())
+    cleaned_jd = re.sub(r"^Source URL:\s*https?://\S+\s*", "", jd.strip(), flags=re.MULTILINE)
+    norm_profile = re.sub(r"\s+", " ", profile.strip().lower())
+    norm_jd = re.sub(r"\s+", " ", cleaned_jd.strip().lower())
     raw = f"{user_id}|||{norm_profile}|||{norm_jd}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -180,7 +181,7 @@ def extract_jd_metadata(jd: str, tailored_resume: str) -> tuple[str, str]:
 
 
 def save_to_history(user_id: str, db: Client, jd: str, payload: dict[str, Any]) -> None:
-    """Persists generated fit resumes (including cached hits) so the web dashboard always shows them."""
+    """Persists generated fit resumes (including cached hits) so the web dashboard shows them."""
     if not payload.get("is_fit") or not payload.get("tailored_resume"):
         return
     try:
@@ -749,22 +750,28 @@ async def save_my_profile(payload: ProfileUpdate, auth=Depends(get_authenticated
 @app.get("/me/history")
 async def get_my_history(auth=Depends(get_authenticated_user)):
     user_id, db = auth
-    resp = (
-        db.table("resume_history")
-        .select("id, job_title, source_url, job_description, tailored_resume, fit_score, opus_score, audit, created_at")
-        .eq("user_id", user_id)
-        .order("created_at", desc=True)
-        .limit(30)
-        .execute()
-    )
-    return {"items": resp.data or []}
+    try:
+        resp = (
+            db.table("resume_history")
+            .select("id, job_title, source_url, job_description, tailored_resume, fit_score, opus_score, audit, created_at")
+            .eq("user_id", user_id)
+            .order("created_at", desc=True)
+            .limit(30)
+            .execute()
+        )
+        return {"items": resp.data or []}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"History query failed: {str(e)}")
 
 
 @app.delete("/me/history/{item_id}")
 async def delete_history_item(item_id: str, auth=Depends(get_authenticated_user)):
     user_id, db = auth
-    db.table("resume_history").delete().eq("id", item_id).eq("user_id", user_id).execute()
-    return {"status": "deleted"}
+    try:
+        db.table("resume_history").delete().eq("id", item_id).eq("user_id", user_id).execute()
+        return {"status": "deleted"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Delete history failed: {str(e)}")
 
 
 @app.post("/tailor-resume")
