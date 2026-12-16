@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Resume Tailor</title>
-  <script src="[https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2](https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2)"></script>
-  <script src="[https://cdn.jsdelivr.net/npm/marked/marked.min.js](https://cdn.jsdelivr.net/npm/marked/marked.min.js)"></script>
-  <script src="[https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js](https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js)"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js"></script>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -357,8 +357,8 @@
 </head>
 <body>
 
-  <!-- AUTH SCREEN -->
-  <div id="authSection" class="auth-box" style="display:none;">
+  <!-- AUTH SCREEN (visible by default so page is never blank) -->
+  <div id="authSection" class="auth-box">
     <h2>Resume Tailor</h2>
     <p class="subtitle" style="margin-bottom:16px;">Sign in with an approved account to access your Master Experience profile.</p>
     <label for="emailInput">Email</label>
@@ -491,10 +491,15 @@
     let isRecoveringPassword = false;
     let hasGeneratedResume = false;
 
-    const turndownService = new TurndownService({
-      headingStyle: "atx",
-      bulletListMarker: "-",
-    });
+    function getTurndownService() {
+      if (typeof TurndownService === "undefined") {
+        throw new Error("Markdown converter library failed to load. Please refresh the page.");
+      }
+      return new TurndownService({
+        headingStyle: "atx",
+        bulletListMarker: "-",
+      });
+    }
 
     function formatDoc(cmd, value = null) {
       document.execCommand(cmd, false, value);
@@ -503,7 +508,7 @@
 
     function getCurrentMarkdownFromEditor() {
       const editorEl = document.getElementById("editor");
-      return turndownService.turndown(editorEl.innerHTML);
+      return getTurndownService().turndown(editorEl.innerHTML);
     }
 
     function toggleAuditDetails() {
@@ -559,33 +564,47 @@
     }
 
     async function initApp() {
-      const cfgRes = await fetch("/config");
-      const cfg = await cfgRes.json();
-      if (!cfg.supabase_url || !cfg.supabase_anon_key) {
-        document.getElementById("authSection").style.display = "block";
-        document.getElementById("authMsg").style.color = "#b91c1c";
-        document.getElementById("authMsg").textContent = "Server missing SUPABASE_URL or SUPABASE_ANON_KEY.";
-        return;
-      }
+      const authMsg = document.getElementById("authMsg");
+      try {
+        if (!window.supabase || !window.supabase.createClient) {
+          throw new Error("Supabase client script failed to load. Check network/ad-blocker and refresh.");
+        }
 
-      sb = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
-
-      sb.auth.onAuthStateChange((event, session) => {
-        if (event === "PASSWORD_RECOVERY") {
-          isRecoveringPassword = true;
-          document.getElementById("authSection").style.display = "none";
-          document.getElementById("appSection").style.display = "none";
-          document.getElementById("resetSection").style.display = "block";
+        const cfgRes = await fetch("/config");
+        if (!cfgRes.ok) {
+          throw new Error(`Failed to load /config (${cfgRes.status})`);
+        }
+        const cfg = await cfgRes.json();
+        if (!cfg.supabase_url || !cfg.supabase_anon_key) {
+          authMsg.style.color = "#b91c1c";
+          authMsg.textContent = "Server missing SUPABASE_URL or SUPABASE_ANON_KEY.";
           return;
         }
+
+        sb = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
+
+        sb.auth.onAuthStateChange((event, session) => {
+          if (event === "PASSWORD_RECOVERY") {
+            isRecoveringPassword = true;
+            document.getElementById("authSection").style.display = "none";
+            document.getElementById("appSection").style.display = "none";
+            document.getElementById("resetSection").style.display = "block";
+            return;
+          }
+          if (!isRecoveringPassword) {
+            handleSessionChange(session);
+          }
+        });
+
+        const { data: { session } } = await sb.auth.getSession();
         if (!isRecoveringPassword) {
           handleSessionChange(session);
         }
-      });
-
-      const { data: { session } } = await sb.auth.getSession();
-      if (!isRecoveringPassword) {
-        handleSessionChange(session);
+      } catch (err) {
+        document.getElementById("authSection").style.display = "block";
+        document.getElementById("appSection").style.display = "none";
+        authMsg.style.color = "#b91c1c";
+        authMsg.textContent = `Initialization error: ${err.message}`;
       }
     }
 
@@ -614,6 +633,11 @@
       const email = document.getElementById("emailInput").value.trim();
       const password = document.getElementById("passwordInput").value;
       const msg = document.getElementById("authMsg");
+      if (!sb) {
+        msg.style.color = "#b91c1c";
+        msg.textContent = "App not initialized yet. Refresh the page.";
+        return;
+      }
       msg.style.color = "#1e3a8a";
       msg.textContent = "Signing in...";
 
@@ -678,7 +702,7 @@
 
     async function handleLogout() {
       isRecoveringPassword = false;
-      await sb.auth.signOut();
+      if (sb) await sb.auth.signOut();
       hasGeneratedResume = false;
       document.getElementById("pdfBtn").disabled = true;
       document.getElementById("auditPanel").style.display = "none";
@@ -862,7 +886,7 @@
               renderAuditPanel(data.audit);
 
               const finalMarkdown = data.tailored_resume || "";
-              editor.innerHTML = marked.parse(finalMarkdown);
+              editor.innerHTML = typeof marked !== "undefined" ? marked.parse(finalMarkdown) : finalMarkdown;
               hasGeneratedResume = Boolean(finalMarkdown.trim());
               pdfBtn.disabled = !hasGeneratedResume;
             }
