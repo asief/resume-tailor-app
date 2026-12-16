@@ -27,7 +27,7 @@ ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 
 FIT_SCORE_THRESHOLD = 50
 PASS_SCORE_THRESHOLD = 90
-MAX_REVISIONS = 3  # 1 initial draft + up to 3 revisions = max 4 total Writer passes
+MAX_REVISIONS = 1  # 1 initial draft + up to 3 revisions = max 4 total Writer passes
 
 app = FastAPI(title="RoleFit AI — Multi-Agent Resume Engine")
 
