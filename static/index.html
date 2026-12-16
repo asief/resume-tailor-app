@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Resume Tailor</title>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2](https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2)"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/marked/marked.min.js](https://cdn.jsdelivr.net/npm/marked/marked.min.js)"></script>
+  <script src="[https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js](https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js)"></script>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -161,6 +161,92 @@
       color: #15803d;
       margin-bottom: 10px;
       min-height: 20px;
+    }
+
+    /* OPUS AUDIT & KEYWORD BREAKDOWN PANEL */
+    #auditPanel {
+      display: none;
+      background: #ffffff;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+    }
+    .audit-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .audit-title {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: #0f172a;
+    }
+    .subscore-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 768px) {
+      .subscore-row { grid-template-columns: 1fr; }
+    }
+    .subscore-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 7px;
+      padding: 8px 12px;
+    }
+    .subscore-label {
+      font-size: 11.5px;
+      color: #475569;
+      font-weight: 600;
+      margin-bottom: 3px;
+    }
+    .subscore-val {
+      font-size: 15px;
+      font-weight: 700;
+      color: #0f172a;
+    }
+    .audit-section-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: #334155;
+      margin: 6px 0 5px 0;
+    }
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .kw-chip {
+      background: #fef3c7;
+      border: 1px solid #fcd34d;
+      color: #92400e;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .ok-chip {
+      background: #dcfce7;
+      border: 1px solid #86efac;
+      color: #166534;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .violation-list {
+      margin: 4px 0 0 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      color: #b91c1c;
     }
 
     /* RICH TEXT EDITOR WRAPPER & TOOLBAR */
@@ -347,6 +433,36 @@
 
     <div id="meta"></div>
 
+    <!-- OPUS AUDIT & KEYWORD BREAKDOWN PANEL -->
+    <div id="auditPanel">
+      <div class="audit-header">
+        <span class="audit-title">Opus Reviewer Audit &amp; ATS Breakdown</span>
+        <button type="button" class="secondary-btn" style="padding:4px 10px;font-size:11.5px;" onclick="toggleAuditDetails()">Hide / Show</button>
+      </div>
+      <div id="auditBody">
+        <div class="subscore-row">
+          <div class="subscore-card">
+            <div class="subscore-label">JD Keyword Alignment</div>
+            <div class="subscore-val" id="kwScoreVal">- / 40</div>
+          </div>
+          <div class="subscore-card">
+            <div class="subscore-label">Factual Grounding &amp; Rules</div>
+            <div class="subscore-val" id="groundingScoreVal">- / 35</div>
+          </div>
+          <div class="subscore-card">
+            <div class="subscore-label">Template &amp; ATS Structure</div>
+            <div class="subscore-val" id="templateScoreVal">- / 25</div>
+          </div>
+        </div>
+        <div class="audit-section-label">Missing / Unintegrated JD Keywords</div>
+        <div class="chip-list" id="missingKwList"></div>
+        <div id="violationsBlock" style="display:none;">
+          <div class="audit-section-label" style="color:#b91c1c;">Remaining Audit Notes / Violations</div>
+          <ul class="violation-list" id="violationsList"></ul>
+        </div>
+      </div>
+    </div>
+
     <!-- RICH TEXT EDITOR -->
     <div class="editor-shell">
       <div class="editor-toolbar">
@@ -388,6 +504,58 @@
     function getCurrentMarkdownFromEditor() {
       const editorEl = document.getElementById("editor");
       return turndownService.turndown(editorEl.innerHTML);
+    }
+
+    function toggleAuditDetails() {
+      const body = document.getElementById("auditBody");
+      body.style.display = body.style.display === "none" ? "block" : "none";
+    }
+
+    function renderAuditPanel(audit) {
+      const panel = document.getElementById("auditPanel");
+      if (!audit || Object.keys(audit).length === 0) {
+        panel.style.display = "none";
+        return;
+      }
+
+      document.getElementById("kwScoreVal").textContent = `${audit.keyword_alignment_score ?? "-"} / 40`;
+      document.getElementById("groundingScoreVal").textContent = `${audit.grounding_compliance_score ?? "-"} / 35`;
+      document.getElementById("templateScoreVal").textContent = `${audit.template_ats_score ?? "-"} / 25`;
+
+      const kwContainer = document.getElementById("missingKwList");
+      kwContainer.innerHTML = "";
+      const missing = Array.isArray(audit.missing_keywords) ? audit.missing_keywords : [];
+      if (missing.length === 0) {
+        const badge = document.createElement("span");
+        badge.className = "ok-chip";
+        badge.textContent = "All supported JD keywords integrated";
+        kwContainer.appendChild(badge);
+      } else {
+        missing.forEach((kw) => {
+          const chip = document.createElement("span");
+          chip.className = "kw-chip";
+          chip.textContent = kw;
+          kwContainer.appendChild(chip);
+        });
+      }
+
+      const violationsBlock = document.getElementById("violationsBlock");
+      const violationsList = document.getElementById("violationsList");
+      violationsList.innerHTML = "";
+      const violations = Array.isArray(audit.violations) ? audit.violations : [];
+      if (violations.length > 0) {
+        violations.forEach((v) => {
+          const li = document.createElement("li");
+          li.textContent = v;
+          violationsList.appendChild(li);
+        });
+        violationsBlock.style.display = "block";
+      } else {
+        violationsBlock.style.display = "none";
+      }
+
+      document.getElementById("auditBody").style.display = "block";
+      panel.style.display = "block";
     }
 
     async function initApp() {
@@ -513,6 +681,7 @@
       await sb.auth.signOut();
       hasGeneratedResume = false;
       document.getElementById("pdfBtn").disabled = true;
+      document.getElementById("auditPanel").style.display = "none";
       document.getElementById("profileText").value = "";
       document.getElementById("jdText").value = "";
       document.getElementById("editor").innerHTML =
@@ -528,7 +697,37 @@
 
       try {
         const res = await fetch("/me/profile", {
-          headers: { Authorization: `Bearer ${currentSession.access_token}` }, }); const data = await res.json(); if (!res.ok) throw new Error(data.detail \vert{}\vert{} "Failed to load profile");  document.getElementById("profileText").value = data.master_profile \vert{}\vert{} ""; if (!data.master_profile \vert{}\vert{} !data.master_profile.trim()) { banner.style.display = "block"; status.textContent = "No Master Experience saved yet."; } else { banner.style.display = "none"; status.textContent = "Loaded from your account."; } } catch (err) { status.style.color = "#b91c1c"; status.textContent = err.message; } }  async function saveProfile() { const text = document.getElementById("profileText").value; const status = document.getElementById("profileStatus"); status.style.color = "#1e3a8a"; status.textContent = "Saving...";  try { const res = await fetch("/me/profile", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${currentSession.access_token}`,
+          headers: { Authorization: `Bearer ${currentSession.access_token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to load profile");
+
+        document.getElementById("profileText").value = data.master_profile || "";
+        if (!data.master_profile || !data.master_profile.trim()) {
+          banner.style.display = "block";
+          status.textContent = "No Master Experience saved yet.";
+        } else {
+          banner.style.display = "none";
+          status.textContent = "Loaded from your account.";
+        }
+      } catch (err) {
+        status.style.color = "#b91c1c";
+        status.textContent = err.message;
+      }
+    }
+
+    async function saveProfile() {
+      const text = document.getElementById("profileText").value;
+      const status = document.getElementById("profileStatus");
+      status.style.color = "#1e3a8a";
+      status.textContent = "Saving...";
+
+      try {
+        const res = await fetch("/me/profile", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${currentSession.access_token}`,
           },
           body: JSON.stringify({ master_profile: text }),
         });
@@ -552,7 +751,6 @@
 
       const lowerName = file.name.toLowerCase();
       if (lowerName.endsWith(".pdf") || lowerName.endsWith(".docx")) {
-        // Leave binary file attached to inputEl so FormData uploads it to backend extraction
         textareaEl.value = "";
         textareaEl.placeholder = `Attached file "${file.name}" ready for extraction on Tailor Resume (or clear to paste text)...`;
         return;
@@ -561,7 +759,7 @@
       const reader = new FileReader();
       reader.onload = (e) => {
         textareaEl.value = e.target.result;
-        inputEl.value = ""; // Clears file input so any subsequent textarea edits take priority
+        inputEl.value = "";
       };
       reader.readAsText(file);
     }
@@ -599,6 +797,7 @@
       btn.disabled = true;
       pdfBtn.disabled = true;
       hasGeneratedResume = false;
+      document.getElementById("auditPanel").style.display = "none";
 
       meta.style.color = "#1e3a8a";
       meta.textContent = "Connecting to agents...";
@@ -659,7 +858,39 @@
               }
 
               meta.style.color = "#15803d";
-              meta.textContent = `Role Fit: ${data.fit_score}/100 | Opus Reviewer Score: ${data.score}/100 \vert{} Revisions:${data.revisions ?? 0}${cacheTag}`; const finalMarkdown = data.tailored_resume \vert{}\vert{} ""; editor.innerHTML = marked.parse(finalMarkdown); hasGeneratedResume = Boolean(finalMarkdown.trim()); pdfBtn.disabled = !hasGeneratedResume; } } } } catch (err) { meta.style.color = "#b91c1c"; meta.textContent = "Workflow interrupted"; editor.textContent = "Error: " + err.message; } finally { btn.disabled = false; } }  async function downloadPdf() { const currentMd = getCurrentMarkdownFromEditor(); if (!currentMd.trim()) return;  const pdfBtn = document.getElementById("pdfBtn"); pdfBtn.disabled = true; pdfBtn.textContent = "Generating PDF...";  try { const res = await fetch("/download-pdf", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${currentSession.access_token}`,
+              meta.textContent = `Role Fit: ${data.fit_score}/100 | Opus Reviewer Score: ${data.score}/100 | Revisions: ${data.revisions ?? 0}${cacheTag}`;
+              renderAuditPanel(data.audit);
+
+              const finalMarkdown = data.tailored_resume || "";
+              editor.innerHTML = marked.parse(finalMarkdown);
+              hasGeneratedResume = Boolean(finalMarkdown.trim());
+              pdfBtn.disabled = !hasGeneratedResume;
+            }
+          }
+        }
+      } catch (err) {
+        meta.style.color = "#b91c1c";
+        meta.textContent = "Workflow interrupted";
+        editor.textContent = "Error: " + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function downloadPdf() {
+      const currentMd = getCurrentMarkdownFromEditor();
+      if (!currentMd.trim()) return;
+
+      const pdfBtn = document.getElementById("pdfBtn");
+      pdfBtn.disabled = true;
+      pdfBtn.textContent = "Generating PDF...";
+
+      try {
+        const res = await fetch("/download-pdf", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${currentSession.access_token}`,
           },
           body: JSON.stringify({
             resume_markdown: currentMd,

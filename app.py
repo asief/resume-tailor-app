@@ -92,25 +92,59 @@ class ResumeState(TypedDict):
     revisions: int
     best_resume: str
     best_score: int
+    best_audit: dict[str, Any]
 
 
 # ---------------------------------------------------------------------------
-# Helpers: Caching, File Extraction & Template-Matched PDF Rendering
+# Helpers: Two-Tier Caching (L1 RAM + L2 Supabase), Extraction & PDF
 # ---------------------------------------------------------------------------
-def make_cache_key(profile: str, jd: str) -> str:
-    normalized = f"{profile.strip()}|||{jd.strip()}"
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+def make_cache_key(user_id: str, profile: str, jd: str) -> str:
+    norm_profile = re.sub(r"\s+", " ", profile.strip())
+    norm_jd = re.sub(r"\s+", " ", jd.strip())
+    raw = f"{user_id}|||{norm_profile}|||{norm_jd}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def get_cached_result(cache_key: str) -> Optional[dict[str, Any]]:
-    return RESULT_CACHE.get(cache_key)
+def get_cached_result(user_id: str, db: Client, cache_key: str) -> Optional[dict[str, Any]]:
+    # 1. Fast L1 in-memory cache
+    if cache_key in RESULT_CACHE:
+        return RESULT_CACHE[cache_key]
+
+    # 2. Persistent L2 Supabase cache (survives Render sleep & server restarts)
+    try:
+        resp = (
+            db.table("resume_cache")
+            .select("result_payload")
+            .eq("user_id", user_id)
+            .eq("cache_key", cache_key)
+            .execute()
+        )
+        if resp.data and len(resp.data) > 0:
+            payload = resp.data[0].get("result_payload")
+            if isinstance(payload, dict):
+                RESULT_CACHE[cache_key] = payload
+                return payload
+    except Exception:
+        pass
+    return None
 
 
-def set_cached_result(cache_key: str, payload: dict[str, Any]) -> None:
+def set_cached_result(user_id: str, db: Client, cache_key: str, payload: dict[str, Any]) -> None:
     if len(RESULT_CACHE) > 200:
         oldest_key = next(iter(RESULT_CACHE))
         RESULT_CACHE.pop(oldest_key, None)
     RESULT_CACHE[cache_key] = payload
+
+    try:
+        db.table("resume_cache").upsert(
+            {
+                "user_id": user_id,
+                "cache_key": cache_key,
+                "result_payload": payload,
+            }
+        ).execute()
+    except Exception:
+        pass
 
 
 def extract_text(content: Any) -> str:
@@ -462,7 +496,6 @@ def _static_context_block(profile: str, jd: str) -> dict[str, Any]:
 
 
 async def gatekeeper_node(state: ResumeState) -> dict[str, Any]:
-    # Runs once per JD — omit cache_control here to avoid paying the 1.25x single-use cache-write surcharge
     prompt = f"MASTER PROFILE:\n{state['master_profile']}\n\nJOB DESCRIPTION:\n{state['job_description']}"
     result: GatekeeperOutput = await gatekeeper_llm.ainvoke(
         [
@@ -548,17 +581,30 @@ async def reviewer_node(state: ResumeState) -> dict[str, Any]:
             "while strictly preserving all facts and template rules from the Master Profile."
         )
 
+    current_audit = {
+        "keyword_alignment_score": review.keyword_alignment_score,
+        "grounding_compliance_score": review.grounding_compliance_score,
+        "template_ats_score": review.template_ats_score,
+        "missing_keywords": review.missing_keywords,
+        "violations": review.violations,
+        "critique": (review.critique or "").strip(),
+    }
+
     best_score = state.get("best_score", 0)
     best_resume = state.get("best_resume", "")
+    best_audit = state.get("best_audit") or current_audit
+
     if final_score >= best_score or not best_resume:
         best_score = final_score
         best_resume = state["draft_resume"]
+        best_audit = current_audit
 
     return {
         "score": final_score,
         "critique": critique_text,
         "best_score": best_score,
         "best_resume": best_resume,
+        "best_audit": best_audit,
     }
 
 
@@ -581,6 +627,19 @@ workflow.add_edge("writer", "reviewer")
 workflow.add_conditional_edges("reviewer", should_continue, {"writer": "writer", END: END})
 
 resume_graph = workflow.compile()
+
+
+def build_result_payload(final_state: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "is_fit": final_state["is_fit"],
+        "fit_score": final_state["fit_score"],
+        "fit_reason": final_state["fit_reason"],
+        "tailored_resume": final_state["best_resume"] or final_state["draft_resume"],
+        "score": final_state["best_score"] or final_state["score"],
+        "revisions": final_state["revisions"],
+        "critique": final_state["critique"],
+        "audit": final_state.get("best_audit") or {},
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -643,8 +702,8 @@ async def tailor_resume(
         job_description_text,
     )
 
-    cache_key = make_cache_key(profile, jd)
-    cached = get_cached_result(cache_key)
+    cache_key = make_cache_key(user_id, profile, jd)
+    cached = get_cached_result(user_id, db, cache_key)
     if cached is not None:
         return {**cached, "cached": True}
 
@@ -660,19 +719,12 @@ async def tailor_resume(
         "revisions": 0,
         "best_resume": "",
         "best_score": 0,
+        "best_audit": {},
     }
 
     final_state = await resume_graph.ainvoke(initial_state)
-    result_payload = {
-        "is_fit": final_state["is_fit"],
-        "fit_score": final_state["fit_score"],
-        "fit_reason": final_state["fit_reason"],
-        "tailored_resume": final_state["best_resume"] or final_state["draft_resume"],
-        "score": final_state["best_score"] or final_state["score"],
-        "revisions": final_state["revisions"],
-        "critique": final_state["critique"],
-    }
-    set_cached_result(cache_key, result_payload)
+    result_payload = build_result_payload(final_state)
+    set_cached_result(user_id, db, cache_key, result_payload)
     return {**result_payload, "cached": False}
 
 
@@ -699,8 +751,8 @@ async def tailor_resume_stream(
 
     async def event_generator():
         try:
-            cache_key = make_cache_key(profile, jd)
-            cached = get_cached_result(cache_key)
+            cache_key = make_cache_key(user_id, profile, jd)
+            cached = get_cached_result(user_id, db, cache_key)
             if cached is not None:
                 yield sse_event({"type": "done", "data": {**cached, "cached": True}})
                 return
@@ -719,6 +771,7 @@ async def tailor_resume_stream(
                 "revisions": 0,
                 "best_resume": "",
                 "best_score": 0,
+                "best_audit": {},
             }
 
             final_state = dict(initial_state)
@@ -770,16 +823,8 @@ async def tailor_resume_stream(
                     if isinstance(output, dict):
                         final_state.update(output)
 
-            result_payload = {
-                "is_fit": final_state["is_fit"],
-                "fit_score": final_state["fit_score"],
-                "fit_reason": final_state["fit_reason"],
-                "tailored_resume": final_state["best_resume"] or final_state["draft_resume"],
-                "score": final_state["best_score"] or final_state["score"],
-                "revisions": final_state["revisions"],
-                "critique": final_state["critique"],
-            }
-            set_cached_result(cache_key, result_payload)
+            result_payload = build_result_payload(final_state)
+            set_cached_result(user_id, db, cache_key, result_payload)
 
             yield sse_event({"type": "done", "data": {**result_payload, "cached": False}})
 
