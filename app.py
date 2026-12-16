@@ -107,44 +107,6 @@ class ResumeState(TypedDict):
 # ---------------------------------------------------------------------------
 # Helpers: Caching, History Persistence, Extraction & PDF
 # ---------------------------------------------------------------------------
-def extract_jd_metadata(jd: str) -> tuple[str, str]:
-    """Extracts a clean job title and source URL from the JD text if present."""
-    lines = [ln.strip() for ln in jd.splitlines() if ln.strip()]
-    title = "Tailored Role"
-    source_url = ""
-
-    for ln in lines[:5]:
-        if ln.lower().startswith("source url:"):
-            source_url = ln.split(":", 1)[1].strip()
-        elif title == "Tailored Role" and not ln.lower().startswith("http"):
-            # Strip trailing "| LinkedIn" or similar site suffixes
-            cleaned = re.sub(r"\s*\|\s*(LinkedIn|Indeed|Glassdoor|Workday).*$", "", ln, flags=re.I)
-            title = cleaned[:110] if cleaned else ln[:110]
-
-    return title, source_url
-
-
-def save_resume_history(user_id: str, db: Client, jd: str, payload: dict[str, Any]) -> None:
-    """Persists approved resumes to Supabase so they appear in the Web Dashboard."""
-    if not payload.get("is_fit") or not (payload.get("tailored_resume") or "").strip():
-        return
-    try:
-        job_title, source_url = extract_jd_metadata(jd)
-        db.table("resume_history").insert(
-            {
-                "user_id": user_id,
-                "job_title": job_title,
-                "source_url": source_url,
-                "fit_score": int(payload.get("fit_score") or 0),
-                "opus_score": int(payload.get("score") or 0),
-                "tailored_resume": payload["tailored_resume"],
-                "audit": payload.get("audit") or {},
-            }
-        ).execute()
-    except Exception:
-        pass
-
-
 def make_cache_key(user_id: str, profile: str, jd: str) -> str:
     norm_profile = re.sub(r"\s+", " ", profile.strip())
     norm_jd = re.sub(r"\s+", " ", jd.strip())
@@ -190,6 +152,64 @@ def set_cached_result(user_id: str, db: Client, cache_key: str, payload: dict[st
         ).execute()
     except Exception:
         pass
+
+
+def extract_jd_metadata(jd: str, tailored_resume: str) -> tuple[str, str]:
+    """Extracts a clean role title and optional Source URL from captured JD or tailored resume."""
+    source_url = ""
+    url_match = re.search(r"^Source URL:\s*(https?://\S+)", jd, re.MULTILINE)
+    if url_match:
+        source_url = url_match.group(1).strip()
+
+    first_line = ""
+    for line in jd.splitlines():
+        cleaned = line.strip()
+        if cleaned and not cleaned.startswith("Source URL:"):
+            first_line = cleaned
+            break
+
+    first_line = re.sub(r"\s*\|\s*LinkedIn.*$", "", first_line, flags=re.IGNORECASE).strip()
+
+    if not first_line or len(first_line) > 120:
+        headline_match = re.search(r"^\*\*(.+?)\*\*", tailored_resume, re.MULTILINE)
+        if headline_match:
+            first_line = headline_match.group(1).split("|")[0].strip()
+
+    job_title = (first_line or "Tailored Resume")[:120]
+    return job_title, source_url
+
+
+def save_to_history(user_id: str, db: Client, jd: str, payload: dict[str, Any]) -> None:
+    """Persists generated fit resumes (including cached hits) so the web dashboard always shows them."""
+    if not payload.get("is_fit") or not payload.get("tailored_resume"):
+        return
+    try:
+        existing = (
+            db.table("resume_history")
+            .select("id")
+            .eq("user_id", user_id)
+            .eq("job_description", jd)
+            .limit(1)
+            .execute()
+        )
+        if existing.data and len(existing.data) > 0:
+            return
+
+        job_title, source_url = extract_jd_metadata(jd, payload["tailored_resume"])
+        db.table("resume_history").insert(
+            {
+                "user_id": user_id,
+                "job_title": job_title,
+                "source_url": source_url,
+                "job_description": jd,
+                "tailored_resume": payload["tailored_resume"],
+                "fit_score": int(payload.get("fit_score") or 0),
+                "opus_score": int(payload.get("score") or 0),
+                "audit": payload.get("audit") or {},
+            }
+        ).execute()
+    except Exception as e:
+        print(f"[save_to_history ERROR] {type(e).__name__}: {e}")
 
 
 def extract_text(content: Any) -> str:
@@ -726,24 +746,24 @@ async def save_my_profile(payload: ProfileUpdate, auth=Depends(get_authenticated
     return {"status": "saved"}
 
 
-@app.get("/me/resumes")
-async def list_my_resumes(auth=Depends(get_authenticated_user)):
+@app.get("/me/history")
+async def get_my_history(auth=Depends(get_authenticated_user)):
     user_id, db = auth
     resp = (
         db.table("resume_history")
-        .select("id, job_title, source_url, fit_score, opus_score, tailored_resume, audit, created_at")
+        .select("id, job_title, source_url, job_description, tailored_resume, fit_score, opus_score, audit, created_at")
         .eq("user_id", user_id)
         .order("created_at", desc=True)
-        .limit(25)
+        .limit(30)
         .execute()
     )
     return {"items": resp.data or []}
 
 
-@app.delete("/me/resumes/{history_id}")
-async def delete_my_resume(history_id: str, auth=Depends(get_authenticated_user)):
+@app.delete("/me/history/{item_id}")
+async def delete_history_item(item_id: str, auth=Depends(get_authenticated_user)):
     user_id, db = auth
-    db.table("resume_history").delete().eq("id", history_id).eq("user_id", user_id).execute()
+    db.table("resume_history").delete().eq("id", item_id).eq("user_id", user_id).execute()
     return {"status": "deleted"}
 
 
@@ -768,7 +788,7 @@ async def tailor_resume(
     cache_key = make_cache_key(user_id, profile, jd)
     cached = get_cached_result(user_id, db, cache_key)
     if cached is not None:
-        save_resume_history(user_id, db, jd, cached)
+        save_to_history(user_id, db, jd, cached)
         return {**cached, "cached": True}
 
     initial_state: ResumeState = {
@@ -789,7 +809,7 @@ async def tailor_resume(
     final_state = await resume_graph.ainvoke(initial_state)
     result_payload = build_result_payload(final_state)
     set_cached_result(user_id, db, cache_key, result_payload)
-    save_resume_history(user_id, db, jd, result_payload)
+    save_to_history(user_id, db, jd, result_payload)
     return {**result_payload, "cached": False}
 
 
@@ -819,7 +839,7 @@ async def tailor_resume_stream(
             cache_key = make_cache_key(user_id, profile, jd)
             cached = get_cached_result(user_id, db, cache_key)
             if cached is not None:
-                save_resume_history(user_id, db, jd, cached)
+                save_to_history(user_id, db, jd, cached)
                 yield sse_event({"type": "done", "data": {**cached, "cached": True}})
                 return
 
@@ -891,7 +911,7 @@ async def tailor_resume_stream(
 
             result_payload = build_result_payload(final_state)
             set_cached_result(user_id, db, cache_key, result_payload)
-            save_resume_history(user_id, db, jd, result_payload)
+            save_to_history(user_id, db, jd, result_payload)
 
             yield sse_event({"type": "done", "data": {**result_payload, "cached": False}})
 
