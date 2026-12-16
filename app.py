@@ -29,7 +29,7 @@ FIT_SCORE_THRESHOLD = 50
 PASS_SCORE_THRESHOLD = 90
 MAX_REVISIONS = 3  # 1 initial draft + up to 3 revisions = max 4 total Writer passes
 
-app = FastAPI(title="Resume Tailor Multi-Agent Engine")
+app = FastAPI(title="RoleFit AI — Multi-Agent Resume Engine")
 
 os.makedirs("static", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
@@ -46,7 +46,7 @@ class ProfileUpdate(BaseModel):
 
 class PdfRequest(BaseModel):
     resume_markdown: str
-    filename: str = "Tailored_Resume.pdf"
+    filename: str = "RoleFit_AI_Resume.pdf"
 
 
 class GatekeeperOutput(BaseModel):
@@ -847,7 +847,7 @@ async def download_pdf(payload: PdfRequest, auth=Depends(get_authenticated_user)
     if not payload.resume_markdown.strip():
         raise HTTPException(status_code=400, detail="Resume markdown is empty.")
     pdf_bytes = markdown_to_pdf_bytes(payload.resume_markdown)
-    safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", payload.filename or "Tailored_Resume.pdf")
+    safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", payload.filename or "RoleFit_AI_Resume.pdf")
     if not safe_name.lower().endswith(".pdf"):
         safe_name += ".pdf"
 
