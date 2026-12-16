@@ -107,18 +107,29 @@ class ResumeState(TypedDict):
 # ---------------------------------------------------------------------------
 # Helpers: Caching, History Persistence, Extraction & PDF
 # ---------------------------------------------------------------------------
+def normalize_for_cache(text: str) -> str:
+    """Strips extension headers, LinkedIn UI boilerplate, and punctuation so identical JDs match across extension and web."""
+    t = re.sub(r"^Source URL:\s*https?://\S+\s*", "", text.strip(), flags=re.MULTILINE)
+    t = re.sub(r"^\(\d+\)\s*", "", t)
+    t = re.sub(r"\s*\|\s*LinkedIn.*$", "", t, flags=re.MULTILINE | re.IGNORECASE)
+    t = re.sub(r"\b(about the job|show more|show less)\b", " ", t, flags=re.IGNORECASE)
+    words = re.findall(r"[a-z0-9]+", t.lower())
+    return " ".join(words)
+
+
 def make_cache_key(user_id: str, profile: str, jd: str) -> str:
-    cleaned_jd = re.sub(r"^Source URL:\s*https?://\S+\s*", "", jd.strip(), flags=re.MULTILINE)
-    norm_profile = re.sub(r"\s+", " ", profile.strip().lower())
-    norm_jd = re.sub(r"\s+", " ", cleaned_jd.strip().lower())
+    norm_profile = normalize_for_cache(profile)
+    norm_jd = normalize_for_cache(jd)
     raw = f"{user_id}|||{norm_profile}|||{norm_jd}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def get_cached_result(user_id: str, db: Client, cache_key: str) -> Optional[dict[str, Any]]:
+def get_cached_result(user_id: str, db: Client, cache_key: str, jd: str = "") -> Optional[dict[str, Any]]:
+    # 1. Fast L1 in-memory cache
     if cache_key in RESULT_CACHE:
         return RESULT_CACHE[cache_key]
 
+    # 2. Persistent L2 Supabase cache
     try:
         resp = (
             db.table("resume_cache")
@@ -129,11 +140,43 @@ def get_cached_result(user_id: str, db: Client, cache_key: str) -> Optional[dict
         )
         if resp.data and len(resp.data) > 0:
             payload = resp.data[0].get("result_payload")
-            if isinstance(payload, dict):
+            if isinstance(payload, dict) and payload.get("tailored_resume"):
                 RESULT_CACHE[cache_key] = payload
                 return payload
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[get_cached_result ERROR] {type(e).__name__}: {e}")
+
+    # 3. Fallback check against saved resume_history by normalized JD content
+    if jd:
+        target_norm_jd = normalize_for_cache(jd)
+        if target_norm_jd:
+            try:
+                hist_resp = (
+                    db.table("resume_history")
+                    .select("job_description, tailored_resume, fit_score, opus_score, audit")
+                    .eq("user_id", user_id)
+                    .order("created_at", desc=True)
+                    .limit(50)
+                    .execute()
+                )
+                for row in hist_resp.data or []:
+                    if normalize_for_cache(row.get("job_description") or "") == target_norm_jd:
+                        reconstructed = {
+                            "is_fit": True,
+                            "fit_score": int(row.get("fit_score") or 0),
+                            "fit_reason": "Matched previously approved resume from history.",
+                            "tailored_resume": row.get("tailored_resume") or "",
+                            "score": int(row.get("opus_score") or 0),
+                            "revisions": 0,
+                            "critique": "",
+                            "audit": row.get("audit") or {},
+                        }
+                        if reconstructed["tailored_resume"]:
+                            set_cached_result(user_id, db, cache_key, reconstructed)
+                            return reconstructed
+            except Exception as e:
+                print(f"[history_cache_fallback ERROR] {type(e).__name__}: {e}")
+
     return None
 
 
@@ -151,8 +194,8 @@ def set_cached_result(user_id: str, db: Client, cache_key: str, payload: dict[st
                 "result_payload": payload,
             }
         ).execute()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[set_cached_result ERROR] {type(e).__name__}: {e}")
 
 
 def extract_jd_metadata(jd: str, tailored_resume: str) -> tuple[str, str]:
@@ -169,6 +212,7 @@ def extract_jd_metadata(jd: str, tailored_resume: str) -> tuple[str, str]:
             first_line = cleaned
             break
 
+    first_line = re.sub(r"^\(\d+\)\s*", "", first_line)
     first_line = re.sub(r"\s*\|\s*LinkedIn.*$", "", first_line, flags=re.IGNORECASE).strip()
 
     if not first_line or len(first_line) > 120:
@@ -185,16 +229,18 @@ def save_to_history(user_id: str, db: Client, jd: str, payload: dict[str, Any]) 
     if not payload.get("is_fit") or not payload.get("tailored_resume"):
         return
     try:
-        existing = (
+        target_norm_jd = normalize_for_cache(jd)
+        recent = (
             db.table("resume_history")
-            .select("id")
+            .select("id, job_description")
             .eq("user_id", user_id)
-            .eq("job_description", jd)
-            .limit(1)
+            .order("created_at", desc=True)
+            .limit(20)
             .execute()
         )
-        if existing.data and len(existing.data) > 0:
-            return
+        for row in recent.data or []:
+            if normalize_for_cache(row.get("job_description") or "") == target_norm_jd:
+                return
 
         job_title, source_url = extract_jd_metadata(jd, payload["tailored_resume"])
         db.table("resume_history").insert(
@@ -793,7 +839,7 @@ async def tailor_resume(
     )
 
     cache_key = make_cache_key(user_id, profile, jd)
-    cached = get_cached_result(user_id, db, cache_key)
+    cached = get_cached_result(user_id, db, cache_key, jd)
     if cached is not None:
         save_to_history(user_id, db, jd, cached)
         return {**cached, "cached": True}
@@ -844,7 +890,7 @@ async def tailor_resume_stream(
     async def event_generator():
         try:
             cache_key = make_cache_key(user_id, profile, jd)
-            cached = get_cached_result(user_id, db, cache_key)
+            cached = get_cached_result(user_id, db, cache_key, jd)
             if cached is not None:
                 save_to_history(user_id, db, jd, cached)
                 yield sse_event({"type": "done", "data": {**cached, "cached": True}})
