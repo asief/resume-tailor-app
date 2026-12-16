@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RoleFit AI — Multi-Agent Resume Optimizer</title>
-  <script src="[https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2](https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2)"></script>
-  <script src="[https://cdn.jsdelivr.net/npm/marked/marked.min.js](https://cdn.jsdelivr.net/npm/marked/marked.min.js)"></script>
-  <script src="[https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js](https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js)"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/turndown/dist/turndown.js"></script>
   <style>
     :root {
       --bg-base: #09090b;
@@ -74,7 +74,7 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 22px;
+      margin-bottom: 18px;
       flex-wrap: wrap;
       gap: 14px;
       padding-bottom: 16px;
@@ -120,13 +120,88 @@
     .user-bar {
       display: flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
       background: var(--bg-surface);
       border: 1px solid var(--border-subtle);
       padding: 8px 14px;
       border-radius: 10px;
       font-size: 13.5px;
       color: var(--text-secondary);
+      flex-wrap: wrap;
+    }
+
+    /* SAVED RESUMES HISTORY DASHBOARD */
+    #historyPanel {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    }
+    .history-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .history-title {
+      font-weight: 800;
+      font-size: 14px;
+      color: var(--yellow-accent);
+    }
+    .history-list {
+      margin-top: 12px;
+      display: grid;
+      gap: 8px;
+      max-height: 270px;
+      overflow-y: auto;
+    }
+    .history-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 9px;
+      padding: 10px 14px;
+      flex-wrap: wrap;
+      transition: border-color 0.2s ease;
+    }
+    .history-item:hover {
+      border-color: var(--green-primary);
+    }
+    .history-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .history-role {
+      font-weight: 700;
+      font-size: 13.5px;
+      color: var(--text-primary);
+    }
+    .history-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .history-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .history-link {
+      font-size: 12px;
+      color: var(--yellow-accent);
+      text-decoration: none;
+      font-weight: 600;
+      padding: 5px 8px;
+    }
+    .history-link:hover {
+      text-decoration: underline;
     }
 
     .auth-box {
@@ -618,7 +693,19 @@
       </div>
       <div class="user-bar">
         <span id="userEmailLabel"></span>
+        <button type="button" class="secondary-btn" style="padding:6px 12px;font-size:12px;" onclick="loadHistory()">↻ Refresh History</button>
         <button type="button" class="secondary-btn" style="padding:6px 12px;font-size:12px;" onclick="handleLogout()">Log Out</button>
+      </div>
+    </div>
+
+    <!-- SAVED RESUMES HISTORY DASHBOARD -->
+    <div id="historyPanel" class="animate-in">
+      <div class="history-header">
+        <span class="history-title" id="historyHeaderLabel">Saved Resumes History (Extension &amp; Web)</span>
+        <button type="button" class="secondary-btn" style="padding:4px 10px;font-size:11.5px;" onclick="toggleHistoryList()">Hide / Show</button>
+      </div>
+      <div id="historyList" class="history-list">
+        <div class="history-sub">Loading your generated resumes...</div>
       </div>
     </div>
 
@@ -715,6 +802,7 @@
     let currentSession = null;
     let isRecoveringPassword = false;
     let hasGeneratedResume = false;
+    let historyItemsCache = [];
 
     function getTurndownService() {
       if (typeof TurndownService === "undefined") {
@@ -742,6 +830,125 @@
       meta.innerHTML = isLive
         ? `<span class="live-dot"></span><span>${text}</span>`
         : `<span>${text}</span>`;
+    }
+
+    function toggleHistoryList() {
+      const list = document.getElementById("historyList");
+      list.style.display = list.style.display === "none" ? "grid" : "none";
+    }
+
+    async function loadHistory() {
+      const listEl = document.getElementById("historyList");
+      const labelEl = document.getElementById("historyHeaderLabel");
+      if (!currentSession) return;
+
+      try {
+        const res = await fetch("/me/history", {
+          headers: { Authorization: `Bearer ${currentSession.access_token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed to load history");
+
+        historyItemsCache = Array.isArray(data.items) ? data.items : [];
+        labelEl.textContent = `Saved Resumes History (${historyItemsCache.length})`;
+        listEl.innerHTML = "";
+
+        if (historyItemsCache.length === 0) {
+          listEl.innerHTML =
+            '<div class="history-sub">No saved resumes yet. Generate one from the Chrome Extension or below and it will appear here automatically.</div>';
+          return;
+        }
+
+        historyItemsCache.forEach((item, idx) => {
+          const row = document.createElement("div");
+          row.className = "history-item";
+
+          const dateStr = item.created_at
+            ? new Date(item.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
+            : "";
+
+          const metaDiv = document.createElement("div");
+          metaDiv.className = "history-meta";
+
+          const roleDiv = document.createElement("div");
+          roleDiv.className = "history-role";
+          roleDiv.textContent = item.job_title || "Tailored Resume";
+
+          const subDiv = document.createElement("div");
+          subDiv.className = "history-sub";
+          subDiv.textContent = `Fit: ${item.fit_score}/100 | Opus: ${item.opus_score}/100 • ${dateStr}`;
+
+          metaDiv.appendChild(roleDiv);
+          metaDiv.appendChild(subDiv);
+
+          const actionsDiv = document.createElement("div");
+          actionsDiv.className = "history-actions";
+
+          if (item.source_url) {
+            const link = document.createElement("a");
+            link.className = "history-link";
+            link.href = item.source_url;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            link.textContent = "Job Link ↗";
+            actionsDiv.appendChild(link);
+          }
+
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "save-btn";
+          openBtn.textContent = "Open in Editor";
+          openBtn.onclick = () => openHistoryItem(idx);
+          actionsDiv.appendChild(openBtn);
+
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "clear-btn";
+          delBtn.textContent = "Delete";
+          delBtn.onclick = () => deleteHistoryItem(item.id);
+          actionsDiv.appendChild(delBtn);
+
+          row.appendChild(metaDiv);
+          row.appendChild(actionsDiv);
+          listEl.appendChild(row);
+        });
+      } catch (err) {
+        listEl.innerHTML = `<div class="history-sub" style="color:#ef4444;">${err.message}</div>`;
+      }
+    }
+
+    function openHistoryItem(index) {
+      const item = historyItemsCache[index];
+      if (!item) return;
+
+      document.getElementById("jdText").value = item.job_description || "";
+      const editor = document.getElementById("editor");
+      const md = item.tailored_resume || "";
+      editor.innerHTML = typeof marked !== "undefined" ? marked.parse(md) : md;
+
+      hasGeneratedResume = Boolean(md.trim());
+      document.getElementById("pdfBtn").disabled = !hasGeneratedResume;
+
+      setMetaStatus(
+        `Loaded Saved Resume — Role Fit: ${item.fit_score}/100 | Opus Reviewer Score: ${item.opus_score}/100`,
+        "#10b981",
+        false
+      );
+      renderAuditPanel(item.audit);
+      editor.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+
+    async function deleteHistoryItem(itemId) {
+      if (!currentSession || !itemId) return;
+      try {
+        const res = await fetch(`/me/history/${itemId}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${currentSession.access_token}` },
+        });
+        if (res.ok) {
+          await loadHistory();
+        }
+      } catch (_) {}
     }
 
     function toggleAuditDetails() {
@@ -858,7 +1065,7 @@
       document.getElementById("userEmailLabel").textContent = session.user.email;
 
       if (!isSameSession) {
-        await loadUserProfile();
+        await Promise.all([loadUserProfile(), loadHistory()]);
       }
     }
 
@@ -937,6 +1144,7 @@
       isRecoveringPassword = false;
       if (sb) await sb.auth.signOut();
       hasGeneratedResume = false;
+      historyItemsCache = [];
       document.getElementById("pdfBtn").disabled = true;
       document.getElementById("auditPanel").style.display = "none";
       document.getElementById("profileText").value = "";
@@ -1121,6 +1329,8 @@
               editor.innerHTML = typeof marked !== "undefined" ? marked.parse(finalMarkdown) : finalMarkdown;
               hasGeneratedResume = Boolean(finalMarkdown.trim());
               pdfBtn.disabled = !hasGeneratedResume;
+
+              await loadHistory();
             }
           }
         }

@@ -105,8 +105,46 @@ class ResumeState(TypedDict):
 
 
 # ---------------------------------------------------------------------------
-# Helpers: Two-Tier Caching (L1 RAM + L2 Supabase), Extraction & PDF
+# Helpers: Caching, History Persistence, Extraction & PDF
 # ---------------------------------------------------------------------------
+def extract_jd_metadata(jd: str) -> tuple[str, str]:
+    """Extracts a clean job title and source URL from the JD text if present."""
+    lines = [ln.strip() for ln in jd.splitlines() if ln.strip()]
+    title = "Tailored Role"
+    source_url = ""
+
+    for ln in lines[:5]:
+        if ln.lower().startswith("source url:"):
+            source_url = ln.split(":", 1)[1].strip()
+        elif title == "Tailored Role" and not ln.lower().startswith("http"):
+            # Strip trailing "| LinkedIn" or similar site suffixes
+            cleaned = re.sub(r"\s*\|\s*(LinkedIn|Indeed|Glassdoor|Workday).*$", "", ln, flags=re.I)
+            title = cleaned[:110] if cleaned else ln[:110]
+
+    return title, source_url
+
+
+def save_resume_history(user_id: str, db: Client, jd: str, payload: dict[str, Any]) -> None:
+    """Persists approved resumes to Supabase so they appear in the Web Dashboard."""
+    if not payload.get("is_fit") or not (payload.get("tailored_resume") or "").strip():
+        return
+    try:
+        job_title, source_url = extract_jd_metadata(jd)
+        db.table("resume_history").insert(
+            {
+                "user_id": user_id,
+                "job_title": job_title,
+                "source_url": source_url,
+                "fit_score": int(payload.get("fit_score") or 0),
+                "opus_score": int(payload.get("score") or 0),
+                "tailored_resume": payload["tailored_resume"],
+                "audit": payload.get("audit") or {},
+            }
+        ).execute()
+    except Exception:
+        pass
+
+
 def make_cache_key(user_id: str, profile: str, jd: str) -> str:
     norm_profile = re.sub(r"\s+", " ", profile.strip())
     norm_jd = re.sub(r"\s+", " ", jd.strip())
@@ -115,11 +153,9 @@ def make_cache_key(user_id: str, profile: str, jd: str) -> str:
 
 
 def get_cached_result(user_id: str, db: Client, cache_key: str) -> Optional[dict[str, Any]]:
-    # 1. Fast L1 in-memory cache
     if cache_key in RESULT_CACHE:
         return RESULT_CACHE[cache_key]
 
-    # 2. Persistent L2 Supabase cache (survives Render sleep & server restarts)
     try:
         resp = (
             db.table("resume_cache")
@@ -171,7 +207,6 @@ def extract_text(content: Any) -> str:
 
 
 async def extract_upload_text(upload: Optional[UploadFile]) -> str:
-    """Safely extracts plain text from .txt, .md, .pdf, or .docx uploads."""
     if not upload or not upload.filename:
         return ""
 
@@ -213,7 +248,6 @@ async def extract_upload_text(upload: Optional[UploadFile]) -> str:
 
 
 def markdown_to_pdf_bytes(md_text: str) -> bytes:
-    """Renders Markdown matching the exact executive resume template layout."""
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
@@ -496,7 +530,6 @@ REVIEWER_SYSTEM = (
 
 
 def _static_context_block(profile: str, jd: str) -> dict[str, Any]:
-    """Single combined static prefix block so System + Profile + JD clears Anthropic's min token threshold."""
     return {
         "type": "text",
         "text": f"MASTER PROFILE:\n{profile}\n\nJOB DESCRIPTION:\n{jd}",
@@ -693,6 +726,27 @@ async def save_my_profile(payload: ProfileUpdate, auth=Depends(get_authenticated
     return {"status": "saved"}
 
 
+@app.get("/me/resumes")
+async def list_my_resumes(auth=Depends(get_authenticated_user)):
+    user_id, db = auth
+    resp = (
+        db.table("resume_history")
+        .select("id, job_title, source_url, fit_score, opus_score, tailored_resume, audit, created_at")
+        .eq("user_id", user_id)
+        .order("created_at", desc=True)
+        .limit(25)
+        .execute()
+    )
+    return {"items": resp.data or []}
+
+
+@app.delete("/me/resumes/{history_id}")
+async def delete_my_resume(history_id: str, auth=Depends(get_authenticated_user)):
+    user_id, db = auth
+    db.table("resume_history").delete().eq("id", history_id).eq("user_id", user_id).execute()
+    return {"status": "deleted"}
+
+
 @app.post("/tailor-resume")
 async def tailor_resume(
     master_profile_file: Optional[UploadFile] = File(None),
@@ -714,6 +768,7 @@ async def tailor_resume(
     cache_key = make_cache_key(user_id, profile, jd)
     cached = get_cached_result(user_id, db, cache_key)
     if cached is not None:
+        save_resume_history(user_id, db, jd, cached)
         return {**cached, "cached": True}
 
     initial_state: ResumeState = {
@@ -734,6 +789,7 @@ async def tailor_resume(
     final_state = await resume_graph.ainvoke(initial_state)
     result_payload = build_result_payload(final_state)
     set_cached_result(user_id, db, cache_key, result_payload)
+    save_resume_history(user_id, db, jd, result_payload)
     return {**result_payload, "cached": False}
 
 
@@ -763,6 +819,7 @@ async def tailor_resume_stream(
             cache_key = make_cache_key(user_id, profile, jd)
             cached = get_cached_result(user_id, db, cache_key)
             if cached is not None:
+                save_resume_history(user_id, db, jd, cached)
                 yield sse_event({"type": "done", "data": {**cached, "cached": True}})
                 return
 
@@ -834,6 +891,7 @@ async def tailor_resume_stream(
 
             result_payload = build_result_payload(final_state)
             set_cached_result(user_id, db, cache_key, result_payload)
+            save_resume_history(user_id, db, jd, result_payload)
 
             yield sse_event({"type": "done", "data": {**result_payload, "cached": False}})
 
