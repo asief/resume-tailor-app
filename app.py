@@ -62,6 +62,18 @@ class GatekeeperOutput(BaseModel):
     is_fit: bool = Field(description="True if candidate meets core domain/seniority requirements, False otherwise.")
     fit_score: int = Field(description="Baseline role fit score from 0 to 100.")
     fit_reason: str = Field(description="Concise explanation of fit or critical missing requirements.")
+    matched_skills: list[str] = Field(
+        default_factory=list,
+        description="High-priority skills, tools, or domains in the JD that ARE present in the Master Profile.",
+    )
+    missing_skills: list[str] = Field(
+        default_factory=list,
+        description="Important skills or keywords in the JD that are NOT found in the Master Profile.",
+    )
+    hard_gaps: list[str] = Field(
+        default_factory=list,
+        description="Mandatory deal-breakers (e.g., required certifications, clearances, languages, or years) missing from the profile.",
+    )
 
 
 class ReviewerOutput(BaseModel):
@@ -540,7 +552,11 @@ GATEKEEPER_SYSTEM = (
     "You are an expert technical recruiter and ATS screening gatekeeper. "
     "Compare the candidate's Master Profile against the Job Description. "
     f"Determine whether the candidate has a realistic baseline fit (fit_score >= {FIT_SCORE_THRESHOLD}) "
-    "without fabricating skills, degrees, or years of experience."
+    "without fabricating skills, degrees, or years of experience. "
+    "Also extract:\n"
+    "- matched_skills: up to 10 high-priority JD skills/tools clearly supported by the Master Profile.\n"
+    "- missing_skills: up to 10 important JD skills/keywords NOT found in the Master Profile.\n"
+    "- hard_gaps: only mandatory deal-breakers (required certs, licenses, clearances, core stack, or seniority) that are missing."
 )
 
 WRITER_SYSTEM = """You are an executive resume writer and ATS optimization specialist.
@@ -808,6 +824,44 @@ async def get_my_history(auth=Depends(get_authenticated_user)):
         return {"items": resp.data or []}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"History query failed: {str(e)}")
+
+@app.post("/preflight-check")
+async def preflight_check(
+    master_profile_file: Optional[UploadFile] = File(None),
+    master_profile_text: Optional[str] = Form(None),
+    job_description_file: Optional[UploadFile] = File(None),
+    job_description_text: Optional[str] = Form(None),
+    auth=Depends(get_authenticated_user),
+):
+    """Fast Haiku-only keyword gap check before spending Sonnet/Opus tokens."""
+    user_id, db = auth
+    profile, jd = await resolve_inputs(
+        user_id,
+        db,
+        master_profile_file,
+        master_profile_text,
+        job_description_file,
+        job_description_text,
+    )
+
+    try:
+        prompt = f"MASTER PROFILE:\n{profile}\n\nJOB DESCRIPTION:\n{jd}"
+        result: GatekeeperOutput = await gatekeeper_llm.ainvoke(
+            [
+                SystemMessage(content=GATEKEEPER_SYSTEM),
+                HumanMessage(content=prompt),
+            ]
+        )
+        return {
+            "is_fit": result.is_fit and result.fit_score >= FIT_SCORE_THRESHOLD,
+            "fit_score": result.fit_score,
+            "fit_reason": result.fit_reason,
+            "matched_skills": result.matched_skills,
+            "missing_skills": result.missing_skills,
+            "hard_gaps": result.hard_gaps,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Pre-flight check failed: {str(e)}")
 
 
 @app.delete("/me/history/{item_id}")
