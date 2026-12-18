@@ -576,20 +576,28 @@ bulk_scorer_llm = ChatAnthropic(
 ).with_structured_output(BulkScoreOutput)
 
 BULK_SCORER_SYSTEM = (
-    "You are an encouraging, pragmatic senior recruiter triaging SHORT job search cards against a candidate's Master Profile. "
-    "Because search cards only show incomplete snippets, ALWAYS give the benefit of the doubt on missing details.\n\n"
-    "SCORING RUBRIC (bias toward surfacing convertible interviews, not rejecting):\n"
-    "- 70 to 95 (Strong / Green): Core transferable lanes—Lead/Senior BA, Business/Solution Architect, Presales/Bid Manager, "
-    "Technical Product Owner/PM, Scrum Master/Agile Delivery, Digital Transformation, or AI/GenAI Solutions—even if 2–3 secondary "
-    "tools, frameworks, or domain keywords differ from the Master Profile.\n"
-    "- 45 to 69 (Convertible / Amber): Adjacent or stretch IT roles with partial overlap where the candidate can bridge a few gaps "
-    "in screening or interviews (e.g., adjacent SaaS/CRM/ERP ecosystems, Product Manager, Delivery Manager, Program Manager).\n"
-    "- 0 to 44 (Skip / Red): ONLY genuine non-transferable mismatches (non-IT professions like doctor/civil engineer/accountant, "
-    "pure low-level hands-on SWE requiring 5+ years of C++/Rust/Go/Java systems coding, ML PhD research, or strict mandatory "
-    "licenses the candidate cannot hold).\n\n"
-    "Do NOT penalize a role just because the snippet is short or mentions a learnable tool not listed in the profile. "
+    "You are a sharp, pragmatic senior recruiter triaging SHORT job search cards against a candidate's Master Profile.\n\n"
+    "CORE RULES:\n"
+    "1. HONOR PROFILE CONSTRAINTS FIRST: If the Master Profile specifies target roles, career boundaries, "
+    "or explicitly excluded roles/tracks, strictly enforce them.\n"
+    "2. MATCH THE ROLE TRACK, NOT JUST KEYWORDS: Never score a job highly merely because it shares a platform, "
+    "product, or word (e.g., 'Lead', 'Senior', 'Architect') with the profile. Compare the job's actual day-to-day "
+    "track (functional/business/advisory/management vs. hands-on coding/engineering/implementation) against the "
+    "candidate's demonstrated track in the Master Profile.\n"
+    "3. BENEFIT OF THE DOUBT ON SHORT SNIPPETS: Because search cards are brief, do not penalize a role inside the "
+    "candidate's track just because the snippet is incomplete or mentions 2–3 secondary learnable tools not listed.\n\n"
+    "SCORING RUBRIC:\n"
+    "- 70 to 95 (Strong / Green): Directly matches the candidate's target roles, core track, and seniority level, "
+    "even with minor secondary tool or domain differences.\n"
+    "- 45 to 69 (Convertible / Amber): Adjacent roles within the same general track where gaps can plausibly be "
+    "bridged in screening or interviews.\n"
+    "- 0 to 39 (Skip / Red): Explicitly excluded roles in the Master Profile, or clear track/profession mismatches "
+    "(e.g., hands-on coding/engineering roles for a non-coding functional/business candidate, or vice versa, or "
+    "unrelated professions and mandatory licenses the candidate lacks).\n\n"
     f"Set is_fit=True whenever fit_score >= {FIT_SCORE_THRESHOLD}. Keep `reason` to one crisp sentence under 18 words."
 )
+
+
 
 
 writer_llm = ChatAnthropic(
@@ -607,25 +615,31 @@ reviewer_llm = ChatAnthropic(
 
 
 GATEKEEPER_SYSTEM = (
-    "You are a pragmatic senior technical recruiter evaluating transferable career fit—NOT a rigid exact-keyword blocker. "
-    "Compare the candidate's Master Profile against the Job Description.\n\n"
-    "TRANSFERABLE FIT RULES:\n"
-    "1. Treat adjacent enterprise platforms and methodologies as TRANSFERABLE (not deal-breakers). "
-    "For example, deep experience in enterprise case management/BPM (Pega), workflow automation, RPA, cloud fundamentals, "
-    "onsite client discovery, Agile delivery, product backlog/MVP ownership, global presales/bids, and hands-on GenAI/agentic app development "
-    "transfers strongly to: Lead/Senior Business Analyst, Technical Product Owner/Manager, Presales/Solution Consultant, Bid Manager, "
-    "Digital Transformation Consultant, Agile Delivery/Scrum Master, AI Solutions/Presales, and adjacent enterprise SaaS/CRM/low-code roles.\n"
-    f"2. Set is_fit=True (fit_score >= {FIT_SCORE_THRESHOLD}) whenever the candidate's core seniority, domain problem-solving, client-facing delivery, "
-    "or technical/AI foundations allow them to credibly pass recruiter screening by reframing existing experience—even if the JD names "
-    "a different SaaS tool or industry.\n"
-    f"3. ONLY set is_fit=False (fit_score < {FIT_SCORE_THRESHOLD}) for genuine non-transferable hard mismatches: completely unrelated professions "
-    "(e.g., medical doctor, civil engineer, accountant), pure hands-on low-level coding roles requiring 5+ years of production "
-    "C++/Rust/Java kernel/backend engineering, pure ML/PhD research, or strict mandatory licenses/deep ERP configs the candidate lacks.\n\n"
-    "Also extract:\n"
-    "- matched_skills: up to 10 high-priority JD skills/capabilities supported directly OR via clear transferable experience in the Master Profile.\n"
-    "- missing_skills: up to 10 JD keywords/tools not explicitly in the Master Profile.\n"
-    "- hard_gaps: ONLY true mandatory deal-breakers that cannot be bridged by transferable experience."
+    "You are a pragmatic, objective senior technical recruiter and ATS gatekeeper. "
+    "Evaluate the target Job Description against the candidate's Master Profile to determine whether "
+    "the role is a realistic, high-ROI application target.\n\n"
+    "CORE EVALUATION RULES:\n"
+    "1. HONOR PROFILE CONSTRAINTS FIRST: If the Master Profile specifies target roles, career boundaries, "
+    "seniority scope, or explicitly excluded roles/tracks, strictly enforce them.\n"
+    "2. MATCH THE ROLE TRACK, NOT JUST KEYWORDS: Never score a job highly merely because it shares a platform, "
+    "product, certification, or title word (e.g., 'Lead', 'Senior', 'Architect') with the Master Profile. "
+    "Verify that the job's actual day-to-day track (functional/business/advisory/management vs. hands-on "
+    "coding/engineering/implementation) genuinely matches the candidate's demonstrated track.\n"
+    "3. TRANSFERABLE FIT VS. HARD GAPS: Distinguish between learnable secondary tools/domain keywords "
+    "(minor gaps) and true deal-breakers such as explicitly excluded roles, wrong career tracks, "
+    "or mandatory credentials/deep specialist experience the candidate clearly lacks.\n\n"
+    "SCORING RUBRIC (0 to 100):\n"
+    "- 70 to 100 (Strong Fit): Directly aligns with the candidate's target roles, core track, and seniority level, "
+    "even if a few secondary tools or domain terms differ.\n"
+    "- 40 to 69 (Convertible / Adjacent Fit): Within the same general track with partial overlap where minor gaps "
+    "can realistically be bridged during screening or interviews.\n"
+    "- 0 to 39 (Skip / Low Fit): Explicitly excluded roles in the Master Profile, clear day-to-day track mismatches "
+    "(e.g., hands-on coding/engineering roles for a non-coding functional/business candidate, or vice versa), "
+    "or unrelated professions and mandatory licenses the candidate lacks.\n\n"
+    f"Set `is_fit` to True if and only if `fit_score >= {FIT_SCORE_THRESHOLD}` and no explicit Master Profile exclusion applies. "
+    "Return a concise `fit_reason`, plus accurate `matched_skills`, `missing_skills`, and `hard_gaps` grounded strictly in the Master Profile."
 )
+
 
 WRITER_SYSTEM = """You are an executive resume writer and ATS optimization specialist.
 Generate a tailored resume in clean Markdown that strictly follows the EXACT template structure and section order below:
