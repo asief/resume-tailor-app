@@ -611,6 +611,10 @@ Engagements: Brief context line (client, sector, location, dates) if applicable.
 Client: Brief client/sector line if applicable.
 - Action-oriented bullet point.
 
+## Independent AI Projects (INCLUDE ONLY if the JD mentions AI, GenAI, LLMs, automation, or technical product/architecture builds)
+### RoleFit AI — Multi-Agent Resume & Job-Matching Platform | Independent Build | 2026
+- 2–3 concise bullets strictly from Section 7 of the Master Profile (never attributed to Cognizant or HMRC).
+
 ## Certifications
 - Certification Name, Issuing Body
 - Certification Name
@@ -621,7 +625,7 @@ Client: Brief client/sector line if applicable.
 STRICT RULES:
 1. NEVER invent employers, job titles, dates, metrics, or certifications not present in the Master Profile.
 2. Respect every explicit constraint written inside the Master Profile (such as forbidden titles, framing rules, or metric wording).
-3. Use the exact section headings (`## Summary`, `## Core Competencies`, `## Experience`, `## Certifications`, `## Education`), middle dots (`·`) in the headline under the name, one `###` heading per employer, and `MM/YYYY - MM/YYYY` (or `MM/YYYY - Present`) date format across both Experience and Education.
+3. Use the exact section headings (`## Summary`, `## Core Competencies`, `## Experience`, optional `## Independent AI Projects` when relevant to the JD, `## Certifications`, `## Education`), middle dots (`·`) in the headline under the name, one `###` heading per employer, and `MM/YYYY - MM/YYYY` (or `MM/YYYY - Present`) date format across both Experience and Education.
 4. Output clean Markdown ONLY—do NOT wrap output in ```markdown fences or add conversational commentary.
 5. TRANSFERABLE POSITIONING FOR NON-PEGA / BROADER ROLES: If the Job Description does NOT ask for Pega (e.g., general Lead BA, Technical Product Owner, Presales/Solution Consultant, or AI Solutions), de-emphasize Pega jargon in the headline, Summary, and top bullets. Frame that real experience in universal, platform-agnostic business and architectural terms (e.g., "enterprise case management & workflow modernisation", "automated decisioning", "API & UX modernisation", "RFP solutioning & CXO demos", "production multi-agent AI architecture") while remaining 100% factually faithful to the Master Profile."""
 
@@ -633,10 +637,11 @@ REVIEWER_SYSTEM = (
     "and obeys every explicit constraint in the Master Profile (score 0 if any hallucination or rule violation exists).\n"
     "3. template_ats_score (0-25): Strict adherence to the required Markdown template (# NAME, bold headline using middle dots `·`, contact line, "
     "## Summary, ## Core Competencies with pipe-separated skills and **Tools:** line, ## Experience with one ### Role | Company | MM/YYYY - MM/YYYY per employer, "
-    "## Certifications, ## Education with MM/YYYY - MM/YYYY dates).\n"
+    "optional ## Independent AI Projects when the JD values AI/technical builds, ## Certifications, ## Education with MM/YYYY - MM/YYYY dates).\n"
     "Set `score` to the exact sum of the three sub-scores. List exact `missing_keywords` and `violations`, and provide concise, "
     "targeted edit instructions in `critique`."
 )
+
 
 
 def _static_context_block(profile: str, jd: str) -> dict[str, Any]:
