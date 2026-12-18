@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from langchain_anthropic import ChatAnthropic
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
@@ -26,7 +26,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 
-FIT_SCORE_THRESHOLD = 50
+FIT_SCORE_THRESHOLD = 45
 PASS_SCORE_THRESHOLD = 90
 MAX_REVISIONS = 1  # 1 initial draft + up to 1 revision = max 2 total Writer passes
 
@@ -59,21 +59,37 @@ class PdfRequest(BaseModel):
 
 
 class GatekeeperOutput(BaseModel):
-    is_fit: bool = Field(description="True if candidate meets core domain/seniority requirements, False otherwise.")
+    is_fit: bool = Field(description="True if candidate meets core domain/seniority or transferable requirements, False otherwise.")
     fit_score: int = Field(description="Baseline role fit score from 0 to 100.")
     fit_reason: str = Field(description="Concise explanation of fit or critical missing requirements.")
     matched_skills: list[str] = Field(
         default_factory=list,
-        description="High-priority skills, tools, or domains in the JD that ARE present in the Master Profile.",
+        description="Up to 10 high-priority JD skills/capabilities supported directly or via clear transferable experience in the Master Profile.",
     )
     missing_skills: list[str] = Field(
         default_factory=list,
-        description="Important skills or keywords in the JD that are NOT found in the Master Profile.",
+        description="Up to 10 important JD keywords/tools not explicitly found in the Master Profile.",
     )
     hard_gaps: list[str] = Field(
         default_factory=list,
-        description="Mandatory deal-breakers (e.g., required certifications, clearances, languages, or years) missing from the profile.",
+        description="Only mandatory deal-breakers that cannot be bridged by transferable experience.",
     )
+
+    @field_validator("matched_skills", "missing_skills", "hard_gaps", mode="before")
+    @classmethod
+    def coerce_to_string_list(cls, v: Any) -> list[str]:
+        if isinstance(v, list):
+            return [str(item).strip() for item in v if str(item).strip()][:10]
+        if isinstance(v, str):
+            # Clean accidental XML tags or bullet/comma formatting from lightweight models
+            cleaned = re.sub(r"<[^>]+>", "\n", v)
+            items = [
+                line.strip(" -*•\t\r")
+                for line in re.split(r"[\n,;]+", cleaned)
+                if line.strip(" -*•\t\r")
+            ]
+            return items[:10]
+        return []
 
 
 class ReviewerOutput(BaseModel):
@@ -84,7 +100,7 @@ class ReviewerOutput(BaseModel):
         description="0-35: Strict factual accuracy and adherence to Master Profile rules (0 if any hallucination)."
     )
     template_ats_score: int = Field(
-        description="0-25: Exact Markdown structure, MM/YYYY dates, and clean ATS formatting."
+        description="0-25: Exact Markdown structure, MM/YYYY dates (including education), middle-dot headline, and clean ATS formatting."
     )
     score: int = Field(description="Exact sum of the three sub-scores (0 to 100).")
     missing_keywords: list[str] = Field(
@@ -230,7 +246,7 @@ def extract_jd_metadata(jd: str, tailored_resume: str) -> tuple[str, str]:
     if not first_line or len(first_line) > 120:
         headline_match = re.search(r"^\*\*(.+?)\*\*", tailored_resume, re.MULTILINE)
         if headline_match:
-            first_line = headline_match.group(1).split("|")[0].strip()
+            first_line = re.split(r"[·|]", headline_match.group(1))[0].strip()
 
     job_title = (first_line or "Tailored Resume")[:120]
     return job_title, source_url
@@ -531,7 +547,7 @@ async def resolve_inputs(
 gatekeeper_llm = ChatAnthropic(
     model="claude-haiku-4-5-20251001",
     temperature=0,
-    max_tokens=512,
+    max_tokens=1024,
 ).with_structured_output(GatekeeperOutput)
 
 writer_llm = ChatAnthropic(
@@ -549,21 +565,31 @@ reviewer_llm = ChatAnthropic(
 
 
 GATEKEEPER_SYSTEM = (
-    "You are an expert technical recruiter and ATS screening gatekeeper. "
-    "Compare the candidate's Master Profile against the Job Description. "
-    f"Determine whether the candidate has a realistic baseline fit (fit_score >= {FIT_SCORE_THRESHOLD}) "
-    "without fabricating skills, degrees, or years of experience. "
+    "You are a pragmatic senior technical recruiter evaluating transferable career fit—NOT a rigid exact-keyword blocker. "
+    "Compare the candidate's Master Profile against the Job Description.\n\n"
+    "TRANSFERABLE FIT RULES:\n"
+    "1. Treat adjacent enterprise platforms and methodologies as TRANSFERABLE (not deal-breakers). "
+    "For example, deep experience in enterprise case management/BPM (Pega), workflow automation, RPA, cloud fundamentals, "
+    "onsite client discovery, Agile delivery, product backlog/MVP ownership, global presales/bids, and hands-on GenAI/agentic app development "
+    "transfers strongly to: Lead/Senior Business Analyst, Technical Product Owner/Manager, Presales/Solution Consultant, Bid Manager, "
+    "Digital Transformation Consultant, Agile Delivery/Scrum Master, AI Solutions/Presales, and adjacent enterprise SaaS/CRM/low-code roles.\n"
+    f"2. Set is_fit=True (fit_score >= {FIT_SCORE_THRESHOLD}) whenever the candidate's core seniority, domain problem-solving, client-facing delivery, "
+    "or technical/AI foundations allow them to credibly pass recruiter screening by reframing existing experience—even if the JD names "
+    "a different SaaS tool or industry.\n"
+    f"3. ONLY set is_fit=False (fit_score < {FIT_SCORE_THRESHOLD}) for genuine non-transferable hard mismatches: completely unrelated professions "
+    "(e.g., medical doctor, civil engineer, accountant), pure hands-on low-level coding roles requiring 5+ years of production "
+    "C++/Rust/Java kernel/backend engineering, pure ML/PhD research, or strict mandatory licenses/deep ERP configs the candidate lacks.\n\n"
     "Also extract:\n"
-    "- matched_skills: up to 10 high-priority JD skills/tools clearly supported by the Master Profile.\n"
-    "- missing_skills: up to 10 important JD skills/keywords NOT found in the Master Profile.\n"
-    "- hard_gaps: only mandatory deal-breakers (required certs, licenses, clearances, core stack, or seniority) that are missing."
+    "- matched_skills: up to 10 high-priority JD skills/capabilities supported directly OR via clear transferable experience in the Master Profile.\n"
+    "- missing_skills: up to 10 JD keywords/tools not explicitly in the Master Profile.\n"
+    "- hard_gaps: ONLY true mandatory deal-breakers that cannot be bridged by transferable experience."
 )
 
 WRITER_SYSTEM = """You are an executive resume writer and ATS optimization specialist.
 Generate a tailored resume in clean Markdown that strictly follows the EXACT template structure and section order below:
 
 # FULL NAME IN ALL CAPS
-**Target Role Title | Key Domain Pillar 1 | Key Domain Pillar 2 | Key Domain Pillar 3**
+**Target Role Title · Key Domain Pillar 1 · Key Domain Pillar 2 · Key Domain Pillar 3**
 City, Country | Phone | Email
 
 ## Summary
@@ -590,23 +616,24 @@ Client: Brief client/sector line if applicable.
 - Certification Name
 
 ## Education
-- Degree Name, Institution Name | YYYY - YYYY
+- Degree Name, Institution Name | MM/YYYY - MM/YYYY
 
 STRICT RULES:
 1. NEVER invent employers, job titles, dates, metrics, or certifications not present in the Master Profile.
 2. Respect every explicit constraint written inside the Master Profile (such as forbidden titles, framing rules, or metric wording).
-3. Use the exact section headings (`## Summary`, `## Core Competencies`, `## Experience`, `## Certifications`, `## Education`) and `MM/YYYY` date format in role headers.
-4. Output clean Markdown ONLY—do NOT wrap output in ```markdown fences or add conversational commentary."""
+3. Use the exact section headings (`## Summary`, `## Core Competencies`, `## Experience`, `## Certifications`, `## Education`), middle dots (`·`) in the headline under the name, one `###` heading per employer, and `MM/YYYY - MM/YYYY` (or `MM/YYYY - Present`) date format across both Experience and Education.
+4. Output clean Markdown ONLY—do NOT wrap output in ```markdown fences or add conversational commentary.
+5. TRANSFERABLE POSITIONING FOR NON-PEGA / BROADER ROLES: If the Job Description does NOT ask for Pega (e.g., general Lead BA, Technical Product Owner, Presales/Solution Consultant, or AI Solutions), de-emphasize Pega jargon in the headline, Summary, and top bullets. Frame that real experience in universal, platform-agnostic business and architectural terms (e.g., "enterprise case management & workflow modernisation", "automated decisioning", "API & UX modernisation", "RFP solutioning & CXO demos", "production multi-agent AI architecture") while remaining 100% factually faithful to the Master Profile."""
 
 REVIEWER_SYSTEM = (
     "You are a strict ATS, template-compliance, and factual-grounding auditor. "
     "Compare the Draft Resume against both the Master Profile and the Job Description using a 100-point rubric:\n"
-    "1. keyword_alignment_score (0-40): Coverage of high-priority JD skills/keywords present in the Master Profile.\n"
+    "1. keyword_alignment_score (0-40): Coverage of high-priority JD skills/keywords supported directly or transferably by the Master Profile.\n"
     "2. grounding_compliance_score (0-35): Every fact, title, date, metric, and skill is strictly supported by the Master Profile "
     "and obeys every explicit constraint in the Master Profile (score 0 if any hallucination or rule violation exists).\n"
-    "3. template_ats_score (0-25): Strict adherence to the required Markdown template (# NAME, bold headline, contact line, "
-    "## Summary, ## Core Competencies with pipe-separated skills and **Tools:** line, ## Experience with ### Role | Company | MM/YYYY - MM/YYYY, "
-    "## Certifications, ## Education).\n"
+    "3. template_ats_score (0-25): Strict adherence to the required Markdown template (# NAME, bold headline using middle dots `·`, contact line, "
+    "## Summary, ## Core Competencies with pipe-separated skills and **Tools:** line, ## Experience with one ### Role | Company | MM/YYYY - MM/YYYY per employer, "
+    "## Certifications, ## Education with MM/YYYY - MM/YYYY dates).\n"
     "Set `score` to the exact sum of the three sub-scores. List exact `missing_keywords` and `violations`, and provide concise, "
     "targeted edit instructions in `critique`."
 )
@@ -825,6 +852,17 @@ async def get_my_history(auth=Depends(get_authenticated_user)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"History query failed: {str(e)}")
 
+
+@app.delete("/me/history/{item_id}")
+async def delete_history_item(item_id: str, auth=Depends(get_authenticated_user)):
+    user_id, db = auth
+    try:
+        db.table("resume_history").delete().eq("id", item_id).eq("user_id", user_id).execute()
+        return {"status": "deleted"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Delete history failed: {str(e)}")
+
+
 @app.post("/preflight-check")
 async def preflight_check(
     master_profile_file: Optional[UploadFile] = File(None),
@@ -862,16 +900,6 @@ async def preflight_check(
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Pre-flight check failed: {str(e)}")
-
-
-@app.delete("/me/history/{item_id}")
-async def delete_history_item(item_id: str, auth=Depends(get_authenticated_user)):
-    user_id, db = auth
-    try:
-        db.table("resume_history").delete().eq("id", item_id).eq("user_id", user_id).execute()
-        return {"status": "deleted"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Delete history failed: {str(e)}")
 
 
 @app.post("/tailor-resume")
