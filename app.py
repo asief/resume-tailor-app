@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import asyncio
 from typing import Any, Optional, TypedDict
 
 from dotenv import load_dotenv
@@ -26,7 +27,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 
-FIT_SCORE_THRESHOLD = 45
+FIT_SCORE_THRESHOLD = 40
 PASS_SCORE_THRESHOLD = 90
 MAX_REVISIONS = 1  # 1 initial draft + up to 1 revision = max 2 total Writer passes
 
@@ -90,6 +91,24 @@ class GatekeeperOutput(BaseModel):
             ]
             return items[:10]
         return []
+
+class BulkJobItem(BaseModel):
+    title: str
+    company: str = ""
+    location: str = ""
+    url: str = ""
+    snippet: str = ""
+
+
+class BulkPreflightRequest(BaseModel):
+    jobs: list[BulkJobItem]
+
+
+class BulkScoreOutput(BaseModel):
+    is_fit: bool = Field(description="True if candidate has realistic direct or transferable fit, False otherwise.")
+    fit_score: int = Field(description="Role fit score from 0 to 100.")
+    reason: str = Field(description="One crisp sentence (max 18 words) explaining why it fits or does not fit.")
+
 
 
 class ReviewerOutput(BaseModel):
@@ -550,6 +569,29 @@ gatekeeper_llm = ChatAnthropic(
     max_tokens=1024,
 ).with_structured_output(GatekeeperOutput)
 
+bulk_scorer_llm = ChatAnthropic(
+    model="claude-haiku-4-5-20251001",
+    temperature=0,
+    max_tokens=256,
+).with_structured_output(BulkScoreOutput)
+
+BULK_SCORER_SYSTEM = (
+    "You are an encouraging, pragmatic senior recruiter triaging SHORT job search cards against a candidate's Master Profile. "
+    "Because search cards only show incomplete snippets, ALWAYS give the benefit of the doubt on missing details.\n\n"
+    "SCORING RUBRIC (bias toward surfacing convertible interviews, not rejecting):\n"
+    "- 70 to 95 (Strong / Green): Core transferable lanes—Lead/Senior BA, Business/Solution Architect, Presales/Bid Manager, "
+    "Technical Product Owner/PM, Scrum Master/Agile Delivery, Digital Transformation, or AI/GenAI Solutions—even if 2–3 secondary "
+    "tools, frameworks, or domain keywords differ from the Master Profile.\n"
+    "- 45 to 69 (Convertible / Amber): Adjacent or stretch IT roles with partial overlap where the candidate can bridge a few gaps "
+    "in screening or interviews (e.g., adjacent SaaS/CRM/ERP ecosystems, Product Manager, Delivery Manager, Program Manager).\n"
+    "- 0 to 44 (Skip / Red): ONLY genuine non-transferable mismatches (non-IT professions like doctor/civil engineer/accountant, "
+    "pure low-level hands-on SWE requiring 5+ years of C++/Rust/Go/Java systems coding, ML PhD research, or strict mandatory "
+    "licenses the candidate cannot hold).\n\n"
+    "Do NOT penalize a role just because the snippet is short or mentions a learnable tool not listed in the profile. "
+    f"Set is_fit=True whenever fit_score >= {FIT_SCORE_THRESHOLD}. Keep `reason` to one crisp sentence under 18 words."
+)
+
+
 writer_llm = ChatAnthropic(
     model="claude-sonnet-4-6",
     temperature=0.2,
@@ -869,6 +911,76 @@ async def delete_history_item(item_id: str, auth=Depends(get_authenticated_user)
 
 
 @app.post("/preflight-check")
+
+@app.post("/bulk-preflight")
+async def bulk_preflight(
+    payload: BulkPreflightRequest,
+    auth=Depends(get_authenticated_user),
+):
+    """Scores up to 15 scraped job cards in parallel using Haiku + Master Profile prompt caching."""
+    user_id, db = auth
+    resp = db.table("user_profiles").select("master_profile").eq("user_id", user_id).execute()
+    profile = ""
+    if resp.data and len(resp.data) > 0:
+        profile = (resp.data[0].get("master_profile") or "").strip()
+
+    if not profile:
+        raise HTTPException(
+            status_code=400,
+            detail="No saved Master Profile found. Save your Master Profile on the web dashboard first.",
+        )
+
+    jobs_to_score = payload.jobs[:15]
+    if not jobs_to_score:
+        return {"results": []}
+
+    semaphore = asyncio.Semaphore(5)
+    cached_profile_block = {
+        "type": "text",
+        "text": f"MASTER PROFILE:\n{profile}",
+        "cache_control": {"type": "ephemeral"},
+    }
+
+    async def score_one(job: BulkJobItem) -> dict[str, Any]:
+        job_text = (
+            f"JOB CARD:\n"
+            f"Title: {job.title}\n"
+            f"Company: {job.company}\n"
+            f"Location: {job.location}\n"
+            f"Details/Skills: {job.snippet[:1200]}"
+        )
+        async with semaphore:
+            try:
+                res: BulkScoreOutput = await bulk_scorer_llm.ainvoke(
+                    [
+                        SystemMessage(content=BULK_SCORER_SYSTEM),
+                        HumanMessage(content=[cached_profile_block, {"type": "text", "text": job_text}]),
+                    ]
+                )
+                return {
+                    "title": job.title,
+                    "company": job.company,
+                    "location": job.location,
+                    "url": job.url,
+                    "is_fit": res.is_fit and res.fit_score >= FIT_SCORE_THRESHOLD,
+                    "fit_score": res.fit_score,
+                    "reason": res.reason,
+                }
+            except Exception as e:
+                return {
+                    "title": job.title,
+                    "company": job.company,
+                    "location": job.location,
+                    "url": job.url,
+                    "is_fit": False,
+                    "fit_score": 0,
+                    "reason": f"Could not score: {type(e).__name__}",
+                }
+
+    results = await asyncio.gather(*(score_one(j) for j in jobs_to_score))
+    results.sort(key=lambda x: x["fit_score"], reverse=True)
+    return {"results": results}
+
 async def preflight_check(
     master_profile_file: Optional[UploadFile] = File(None),
     master_profile_text: Optional[str] = Form(None),
