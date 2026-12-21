@@ -9,5 +9,7 @@ langgraph
 supabase
 reportlab
 mcp<2
+mcp[cli]<2
+
 
 
