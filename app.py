@@ -12,6 +12,7 @@
     from mcp.server.fastmcp import FastMCP
     from dotenv import load_dotenv
     from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+    from contextlib import asynccontextmanager
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse, Response, StreamingResponse
     from fastapi.staticfiles import StaticFiles
@@ -35,7 +36,16 @@
     PASS_SCORE_THRESHOLD = 90
     MAX_REVISIONS = 1  # 1 initial draft + up to 1 revision = max 2 total Writer passes
 
-    app = FastAPI(title="RoleFit AI — Multi-Agent Resume Engine")
+    mcp = FastMCP("RoleFit AI", stateless_http=True)
+    mcp.settings.streamable_http_path = "/"
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+    async with mcp.session_manager.run():
+        yield
+
+app = FastAPI(title="RoleFit AI — Multi-Agent Resume Engine", lifespan=lifespan)
+
 
     app.add_middleware(
         CORSMiddleware,
@@ -1214,14 +1224,12 @@
             headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
         )
 
- # ---------------------------------------------------------------------------
+ ## ---------------------------------------------------------------------------
 # Remote MCP Server (Streamable HTTP) for Claude Custom Connector
 # ---------------------------------------------------------------------------
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
 ROLEFIT_USER_ID = os.getenv("ROLEFIT_USER_ID", "").strip()
 MCP_API_KEY = os.getenv("MCP_API_KEY", "").strip()
-
-mcp = FastMCP("RoleFit AI")
 
 
 def _get_service_db() -> Client:
@@ -1318,4 +1326,3 @@ async def protect_mcp_endpoint(request: Request, call_next):
 
 
 app.mount("/mcp", mcp.streamable_http_app())
-
