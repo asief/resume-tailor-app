@@ -8,4 +8,5 @@ pydantic
 langgraph
 supabase
 reportlab
+mcp
 
